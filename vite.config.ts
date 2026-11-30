@@ -8,9 +8,34 @@ import { defineConfig } from 'vite'
  */
 const SDK_OWNED = ['pixi.js', 'gsap', '@pixi/sound', '@esotericsoftware/spine-pixi-v8', 'nixie-fx']
 
+function frameSlash(
+    req: { url?: string },
+    res: { statusCode: number; setHeader(name: string, value: string): void; end(): void },
+    next: () => void,
+): void {
+    const [path, query] = (req.url ?? '').split('?')
+    if (path === '/frame') {
+        res.statusCode = 301
+        res.setHeader('Location', `/frame/${query ? `?${query}` : ''}`)
+        res.end()
+        return
+    }
+    next()
+}
+
 export default defineConfig({
     resolve: { dedupe: SDK_OWNED },
     plugins: [
+        {
+            // `/frame` (no slash) answers 404 from Vite's servers: it goes to `/frame/`, as on Cloudflare Pages.
+            name: 'frame-slash',
+            configureServer(server) {
+                server.middlewares.use(frameSlash)
+            },
+            configurePreviewServer(server) {
+                server.middlewares.use(frameSlash)
+            },
+        },
         {
             // public/test-liveops-assets is its own git repo: Vite copies its .git into dist with the
             // art. Its pack file is over Cloudflare Pages' 25 MiB limit, and the history has no place on a CDN.
