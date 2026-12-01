@@ -63,29 +63,39 @@ for (const Context of [WebGLRenderingContext, WebGL2RenderingContext]) {
 }
 
 /**
- * The games' videos (the wheel's backdrop), held while a game waits out of sight (the ladder's
- * `art` step): a video playing there would decode and upload frames nobody sees.
+ * The games' videos (the wheel's backdrop), by game: held while their game waits out of sight
+ * (preloaded, or the ladder's `art` step), since a video playing there would decode and upload frames
+ * nobody sees. A video belongs to the game being prepared when it first plays (`ownVideos`).
  */
-const videos = new Set<HTMLVideoElement>()
-let holding = false
+const videos = new Map<HTMLVideoElement, string | undefined>()
+const held = new Set<string>()
+let owner: string | undefined
 const playMedia = HTMLMediaElement.prototype.play
 HTMLMediaElement.prototype.play = function (this: HTMLMediaElement): Promise<void> {
     if (this instanceof HTMLVideoElement) {
-        videos.add(this)
-        if (holding) return Promise.resolve()
+        if (!videos.has(this)) videos.set(this, owner)
+        const of = videos.get(this)
+        if (of && held.has(of)) return Promise.resolve()
     }
     return playMedia.call(this)
 }
 
-/** Holds the videos (paused, and not started), or lets them play again. */
-export function holdVideos(hold: boolean): void {
-    holding = hold
-    for (const video of videos) {
+/** The game the videos that start playing from now on belong to (the one being prepared). */
+export function ownVideos(game: string | undefined): void {
+    owner = game
+}
+
+/** Holds a game's videos (paused, and not started), or lets them play again. */
+export function holdVideos(game: string, hold: boolean): void {
+    if (hold) held.add(game)
+    else held.delete(game)
+    for (const [video, of] of videos) {
         // Let go by its game (no source): forgotten.
         if (!video.getAttribute('src') && !video.currentSrc) {
             videos.delete(video)
             continue
         }
+        if (of !== game) continue
         if (hold) video.pause()
         else void playMedia.call(video).catch(() => {})
     }

@@ -1,27 +1,38 @@
-// The daily games frame, for measuring what the iframe (web) and the WebView (app) cost, one step
-// of the measuring ladder at a time. The host (FrontendV2) climbs it with commands:
+// The daily games frame: one page (one iframe on the web, one WebView in the app) for all the daily
+// games. The host (FrontendV2) only says what to keep ready and what to show; the frame manages the
+// games. Commands, as JSON:
+//
+//   { "cmd": "preload", "games": [{ "game", "tier"? }, ...] }
+//                                         keep these games ready to play, out of sight: their code,
+//                                         art and canvas made and drawn once, then asleep. After a
+//                                         game is closed it is made again, out of sight, so the next
+//                                         `play` is instant too. A new `preload` replaces the list.
+//   { "cmd": "play", "game", "tier"? }    show the game and start its play (made first if not ready)
+//   { "cmd": "teardown" }                 everything let go, before the host removes the frame
+//
+// The measuring ladder, one step at a time (the frame on its own shows these as buttons):
 //
 //   { "cmd": "code" }                     load and run the games' code (PixiJS, Spine, GSAP, XState, sound, particles)
 //   { "cmd": "engine" }                   + a PixiJS app made and drawn once, no art (WebGL context, buffers, shaders)
 //   { "cmd": "art", "game", "tier"? }     + the game made, its art loaded and drawn once, out of sight
-//   { "cmd": "play", "game", "tier"? }    + the game shown and played
-//   { "cmd": "teardown" }                 everything let go, before the host removes the frame: answers `torn-down`
 //
-// Each command runs the steps below it first if they have not run (`play` from the page alone runs
-// code, engine and art). The frame answers `level:<step>` each time it reaches one (`level:shell`
-// once the page is up), `error:<text>` if a step failed, and `closed` when the player closes the
-// game: its art is released and the frame is back at `engine` (or `code` if the engine never ran).
-// `{ "game", "tier"? }` alone (the frame's first protocol, and `__perf.open`) is `play`.
-//
-// Opened on its own (top level, not in a host), the frame shows those steps as buttons.
-// `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the game on its own.
+// The frame answers `level:<step>` when it reaches one (`level:shell` once the page is up),
+// `ready:<game>` each time a game is prepared out of sight, `error:<text>` if a step failed, and
+// `closed` when the player closes the game. `{ "game", "tier"? }` alone is `play`.
+// `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the panel's game.
 type Games = typeof import('./games')
 type Game = InstanceType<Games['DailyWheelGame']> | InstanceType<Games['DailyScratcherGame']>
 type RNWindow = Window & { ReactNativeWebView?: { postMessage(data: string): void } }
 
 const LEVELS = ['shell', 'code', 'engine', 'art', 'playing'] as const
 type Level = (typeof LEVELS)[number]
-type Command = { cmd: 'code' | 'engine' | 'art' | 'play' | 'teardown'; game?: string; tier?: string }
+type Wanted = { game: string; tier?: string }
+type Command = {
+    cmd: 'code' | 'engine' | 'art' | 'play' | 'preload' | 'teardown'
+    game?: string
+    tier?: string
+    games?: Wanted[]
+}
 
 const params = new URLSearchParams(location.search)
 /** `?keepArt=1`: keep a closed game's art for the next open, instead of releasing it. */
@@ -47,13 +58,18 @@ function reach(next: Level): void {
     panel?.render()
 }
 
+type Entry = { id: string; tier?: string; instance: Game; container: HTMLElement }
+
 let code: Games | undefined
-/** The engine was started once: after a game closes, the frame warms it again. */
+/** The engine was started on the ladder: after the last game goes, the frame warms it again. */
 let engineWanted = false
 let engineWarm = false
-/** The game made and loaded (out of sight until `play`), or on screen. */
-let game: { id: string; tier?: string; instance: Game; container: HTMLElement } | undefined
-/** A closed game's art being released: the next game waits for it, so it does not load what is being unloaded. */
+/** The games made and loaded: out of sight and asleep, or (`shown`) on screen. */
+const games = new Map<string, Entry>()
+let shown: Entry | undefined
+/** What the host asked to keep ready (`preload`). */
+let wanted: Wanted[] = []
+/** A closed game being let go: the next step waits for it. */
 let releasing: Promise<void> = Promise.resolve()
 
 async function toCode(): Promise<Games> {
@@ -65,112 +81,142 @@ async function toCode(): Promise<Games> {
 }
 
 async function toEngine(): Promise<Games> {
-    const games = await toCode()
+    const lib = await toCode()
     engineWanted = true
-    if (engineWarm || game) return games
+    if (engineWarm || games.size) return lib
     await releasing
-    await games.warmEngine()
+    await lib.warmEngine()
     engineWarm = true
     mark('engine-ready')
     reach('engine')
-    return games
+    return lib
 }
 
-async function toArt(id: string, tier?: string): Promise<Game> {
-    const games = await toEngine()
-    if (game && game.id === id && game.tier === tier) return game.instance
-    if (game) closeGame(game.instance, false)
+/** The game made, its art loaded and drawn once, out of sight and asleep: `start()` shows it at once. */
+async function prepare(id: string, tier?: string): Promise<Entry> {
+    const have = games.get(id)
+    if (have && have.tier === tier) return have
+    if (have) discard(have)
+    // Nothing preloaded (the ladder, a bare `play`): one game at a time, as before.
+    if (!wanted.length) for (const other of [...games.values()]) discard(other)
+    const lib = await toCode()
     await releasing
-    // One WebGL context at a time: the warm engine goes, the game makes its own.
-    await games.dropEngine()
-    engineWarm = false
+    // The warm engine goes: the games make their own PixiJS apps.
+    if (engineWarm) {
+        await lib.dropEngine()
+        engineWarm = false
+    }
     const container = document.createElement('div')
     container.className = 'game'
     // Out of sight until `play`, its canvas laid out for the screen all the same.
     container.style.visibility = 'hidden'
     document.body.appendChild(container)
-    const onClose = () => closeGame(instance, true)
+    const onClose = () => close(entry, true)
     const instance: Game =
         id === 'daily-scratcher'
-            ? new games.DailyScratcherGame({ base: games.scratcherBase, placement: 'daily', container, onClose })
-            : new games.DailyWheelGame({ base: games.wheelBase, loyaltyTier: tier, container, onClose })
-    game = { id, tier, instance, container }
-    mark('art-loading')
-    // Out of sight: its videos wait for `play`.
-    games.holdVideos(true)
+            ? new lib.DailyScratcherGame({ base: lib.scratcherBase, placement: 'daily', container, onClose })
+            : new lib.DailyWheelGame({ base: lib.wheelBase, loyaltyTier: tier, container, onClose })
+    const entry: Entry = { id, tier, instance, container }
+    games.set(id, entry)
+    mark(`art-loading:${id}`)
+    // Its videos wait for `play`.
+    lib.ownVideos(id)
+    lib.holdVideos(id, true)
     try {
-        // The canvas made, the art loaded, the views drawn once (the art goes up to the GPU).
         await instance.prepare()
     } catch (error) {
-        closeGame(instance, false)
+        discard(entry)
         throw error
+    } finally {
+        lib.ownVideos(undefined)
     }
     // Nothing draws while it waits.
     instance.sleep()
-    mark('art-ready')
-    reach('art')
-    return instance
+    mark(`art-ready:${id}`)
+    tellHost(`ready:${id}`)
+    if (!shown) reach('art')
+    return entry
+}
+
+/** A game that was never shown (or was replaced) let go: its canvas and views. */
+function discard(entry: Entry): void {
+    if (games.get(entry.id) !== entry) return
+    games.delete(entry.id)
+    if (shown === entry) shown = undefined
+    entry.instance.destroy()
+    const { container } = entry
+    setTimeout(() => container.remove(), 0)
 }
 
 async function play(id: string, tier?: string): Promise<void> {
-    const instance = await toArt(id, tier)
-    if (level === 'playing') return
+    const entry = await prepare(id, tier)
+    if (shown === entry) return
+    // Another game on screen: it goes first (made again out of sight, if preloaded).
+    if (shown) close(shown, false)
     // For the probe: the open it measures starts here, at the play.
     window.dispatchEvent(new CustomEvent('daily-games:open', { detail: { game: id } }))
-    game!.container.style.visibility = ''
-    code?.holdVideos(false)
-    await instance.start()
-    mark('game-on-screen')
+    shown = entry
+    entry.container.style.visibility = ''
+    code?.holdVideos(id, false)
+    await entry.instance.start()
+    mark(`game-on-screen:${id}`)
     reach('playing')
     // What it draws with, for the inspector: webgl normally; canvas would mean no WebGL (slow).
-    console.info(`[daily-games] ${id} on ${(instance.app.renderer as { name?: string }).name ?? '?'}`)
+    console.info(`[daily-games] ${id} on ${(entry.instance.app.renderer as { name?: string }).name ?? '?'}`)
 }
 
 /**
- * The game goes: its canvas, then its art, then (if the engine was started on the ladder) the warm
- * engine again: back to the level from before the art. `byPlayer`: the player closed it (the host
- * hides the frame on `closed`).
+ * The game closed (by the player, or replaced by another `play`): it goes (its canvas and views), the host is told at once (it hides the
+ * frame), then, if the host wants it ready, the game is made again out of sight, from the art in
+ * memory. Otherwise its art is released once no game is left, and the warm engine comes back if the
+ * ladder had started it.
  */
-function closeGame(instance: Game, byPlayer: boolean): void {
-    if (game?.instance !== instance) return
-    const { container } = game
-    game = undefined
-    instance.destroy()
-    const games = code!
-    releasing = new Promise((done) =>
-        setTimeout(() => {
-            container.remove()
-            ;(keepArt ? Promise.resolve() : games.releaseArt())
-                .then(() => mark('art-released'))
-                .then(async () => {
-                    // Replaced by another game (`art` for another one): that one goes on from here.
-                    if (!byPlayer || game) return
-                    if (engineWanted) {
-                        await games.warmEngine()
-                        engineWarm = true
-                        mark('engine-ready')
-                    }
-                    reach(engineWarm ? 'engine' : 'code')
-                })
-                .then(done, (error: unknown) => {
-                    console.error('[daily-games] after the game', error)
-                    done()
-                })
-        }, 0),
-    )
-    if (byPlayer) {
-        mark('game-closed')
-        tellHost('closed')
+function close(entry: Entry, byPlayer: boolean): void {
+    if (games.get(entry.id) !== entry) return
+    discard(entry)
+    mark(`game-closed:${entry.id}`)
+    if (byPlayer) tellHost('closed')
+    const lib = code!
+    const again = wanted.find((want) => want.game === entry.id)
+    releasing = new Promise<void>((done) => setTimeout(done, 0)).then(async () => {
+        try {
+            if (games.size || again || keepArt) return
+            await lib.releaseArt()
+            mark('art-released')
+            if (engineWanted) {
+                await lib.warmEngine()
+                engineWarm = true
+                mark('engine-ready')
+            }
+            reach(engineWarm ? 'engine' : 'code')
+        } catch (error) {
+            console.error('[daily-games] after the game', error)
+        }
+    })
+    if (again) run({ cmd: 'art', game: again.game, tier: again.tier })
+    else if (games.size) reach('art')
+}
+
+/** Keeps the host's list ready: those games made out of sight; the others let go. */
+async function preload(list: Wanted[]): Promise<void> {
+    wanted = list
+    for (const entry of [...games.values()]) {
+        if (entry !== shown && !list.some((want) => want.game === entry.id)) discard(entry)
+    }
+    for (const want of list) {
+        // The one on screen is made again after it closes.
+        if (shown?.id !== want.game) await prepare(want.game, want.tier)
     }
 }
 
 /**
- * Before the host removes the frame: the game, its art, the engine and the sound let go now, so
+ * Before the host removes the frame: the games, their art, the engine and the sound let go now, so
  * their memory (the GPU's included) goes when the frame does, not whenever the garbage collector
- * gets to them (never soon, for a frame in the host's own process: the same site, as in local runs).
+ * gets to them.
  */
 async function teardownAll(): Promise<void> {
-    if (game) closeGame(game.instance, false)
+    wanted = []
+    for (const entry of [...games.values()]) discard(entry)
     await releasing
     engineWanted = false
     engineWarm = false
@@ -182,7 +228,7 @@ async function teardownAll(): Promise<void> {
 // The page going without a teardown (the WebView destroyed, the iframe removed, a reload): at least
 // the WebGL contexts go at once, with their GPU memory.
 window.addEventListener('pagehide', () => {
-    if (game) code?.loseContext(game.instance.app)
+    for (const entry of games.values()) code?.loseContext(entry.instance.app)
     code?.loseEngineContext()
 })
 
@@ -193,8 +239,9 @@ function run(command: Command): void {
         try {
             if (command.cmd === 'code') await toCode()
             else if (command.cmd === 'engine') await toEngine()
-            else if (command.cmd === 'art') await toArt(command.game ?? 'daily-wheel', command.tier)
+            else if (command.cmd === 'art') await prepare(command.game ?? 'daily-wheel', command.tier)
             else if (command.cmd === 'play') await play(command.game ?? 'daily-wheel', command.tier)
+            else if (command.cmd === 'preload') await preload(command.games ?? [])
             else if (command.cmd === 'teardown') await teardownAll()
         } catch (error) {
             console.error(`[daily-games] ${command.cmd} failed`, error)
@@ -217,13 +264,17 @@ function receive(data: unknown): void {
         }
     }
     if (!message || typeof message !== 'object') return
-    const { cmd, game: id, tier } = message as { cmd?: unknown; game?: unknown; tier?: unknown }
+    const { cmd, game: id, tier, games: list } = message as Record<string, unknown>
     const named = typeof id === 'string' ? id : undefined
     const tiered = typeof tier === 'string' ? tier : undefined
-    if (cmd === 'code' || cmd === 'engine' || cmd === 'art' || cmd === 'play' || cmd === 'teardown') {
+    if (cmd === 'preload' && Array.isArray(list)) {
+        const wants = list
+            .filter((want): want is Wanted => typeof want?.game === 'string')
+            .map(({ game, tier }) => ({ game, tier: typeof tier === 'string' ? tier : undefined }))
+        run({ cmd, games: wants })
+    } else if (cmd === 'code' || cmd === 'engine' || cmd === 'art' || cmd === 'play' || cmd === 'teardown') {
         run({ cmd, game: named, tier: tiered })
-    }
-    else if (cmd === undefined && named) run({ cmd: 'play', game: named, tier: tiered })
+    } else if (cmd === undefined && named) run({ cmd: 'play', game: named, tier: tiered })
 }
 
 window.addEventListener('message', (event) => receive(event.data))
@@ -262,7 +313,6 @@ function makePanel() {
         }
         root.append(title, switcher)
         const at = LEVELS.indexOf(level)
-        const artFor = game?.id
         const page = document.createElement('button')
         page.className = 'step done'
         page.disabled = true
@@ -270,7 +320,7 @@ function makePanel() {
         root.append(page)
         for (const step of steps) {
             const button = document.createElement('button')
-            const done = LEVELS.indexOf(step.level) <= at && (step.level !== 'art' || artFor === id)
+            const done = LEVELS.indexOf(step.level) <= at && (step.level !== 'art' || games.has(id))
             button.className = `step${done ? ' done' : ''}`
             button.disabled = done || waiting !== undefined
             button.textContent = `${done ? '✓ ' : waiting === step.level ? '… ' : ''}${step.label()}`
