@@ -80,6 +80,16 @@ HTMLMediaElement.prototype.play = function (this: HTMLMediaElement): Promise<voi
     return playMedia.call(this)
 }
 
+/**
+ * PixiJS's shared ticker, which the games' own animations run on (sequences, glows, the scratch trays):
+ * unlike a game's app ticker, `sleep()` does not stop it. Run only while a game is being made or is on
+ * screen: with the games asleep out of sight it would wake the page every frame for nothing.
+ */
+export function runSharedTicker(run: boolean): void {
+    if (run) PIXI.Ticker.shared.start()
+    else PIXI.Ticker.shared.stop()
+}
+
 /** The game the videos that start playing from now on belong to (the one being prepared). */
 export function ownVideos(game: string | undefined): void {
     owner = game
@@ -90,8 +100,9 @@ export function holdVideos(game: string, hold: boolean): void {
     if (hold) held.add(game)
     else held.delete(game)
     for (const [video, of] of videos) {
-        // Let go by its game (no source): forgotten.
-        if (!video.getAttribute('src') && !video.currentSrc) {
+        // Let go by its game (its source removed): forgotten. Not by `currentSrc`, which Chromium keeps after
+        // the source goes: the video, its listeners and the backdrop they reach would stay here for good.
+        if (!video.getAttribute('src')) {
             videos.delete(video)
             continue
         }

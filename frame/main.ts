@@ -47,6 +47,8 @@ function tellHost(data: string): void {
 
 /** A step reached: a performance mark (`stage:<name>`, see `__perf.marks()`) and a console line. */
 function mark(name: string): void {
+    // The latest of each: one open after another would otherwise pile marks up for good.
+    performance.clearMarks(`stage:${name}`)
     performance.mark(`stage:${name}`)
     console.info(`[daily-games] ${name} at ${Math.round(performance.now())} ms`)
 }
@@ -122,6 +124,7 @@ async function prepare(id: string, tier?: string): Promise<Entry> {
     // Its videos wait for `play`.
     lib.ownVideos(id)
     lib.holdVideos(id, true)
+    lib.runSharedTicker(true)
     try {
         await instance.prepare()
     } catch (error) {
@@ -129,6 +132,7 @@ async function prepare(id: string, tier?: string): Promise<Entry> {
         throw error
     } finally {
         lib.ownVideos(undefined)
+        if (!shown) lib.runSharedTicker(false)
     }
     // Nothing draws while it waits.
     instance.sleep()
@@ -157,6 +161,7 @@ async function play(id: string, tier?: string): Promise<void> {
     window.dispatchEvent(new CustomEvent('daily-games:open', { detail: { game: id } }))
     shown = entry
     entry.container.style.visibility = ''
+    code?.runSharedTicker(true)
     code?.holdVideos(id, false)
     await entry.instance.start()
     mark(`game-on-screen:${id}`)
@@ -174,6 +179,8 @@ async function play(id: string, tier?: string): Promise<void> {
 function close(entry: Entry, byPlayer: boolean): void {
     if (games.get(entry.id) !== entry) return
     discard(entry)
+    // No game on screen: the shared ticker rests (a game made again out of sight runs it while it is made).
+    if (!shown) code?.runSharedTicker(false)
     mark(`game-closed:${entry.id}`)
     if (byPlayer) tellHost('closed')
     const lib = code!

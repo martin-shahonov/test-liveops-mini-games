@@ -97,9 +97,15 @@ export class DailyWheelGame extends Game {
     }
 
     protected _sounds?: { destroy(): void }
+    protected _session?: { close(): void }
 
-    /** Its sounds go with it: the page's audio outlives the game, and a loop left playing would stack under the next open. */
+    /**
+     * Its sounds go with it: the page's audio outlives the game, and a loop left playing would stack under the next open.
+     * A spin under way ends too (closed mid-spin): it runs on the shared ticker, which outlives the game, and would
+     * keep turning the destroyed board until it settled.
+     */
     protected override teardown(): void {
+        this._session?.close()
         this._sounds?.destroy()
         super.teardown()
     }
@@ -123,6 +129,7 @@ export class DailyWheelGame extends Game {
         const board = this._views[0] as BoardView
         const model = di.model
         this._sounds = model.sounds
+        this._session = model.session
         const { onClose } = this._options
         model.onClose = onClose
         if (onClose) board.on('close', onClose)

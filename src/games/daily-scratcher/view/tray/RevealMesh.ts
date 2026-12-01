@@ -308,6 +308,22 @@ export class RevealMesh extends PIXI.Mesh<PIXI.MeshGeometry, PIXI.Shader> {
         void cutOf(field)
     }
 
+    /**
+     * Its shader, geometry and mask are its own: destroyed with it. PixiJS's `Mesh.destroy` only lets go
+     * of them, and the shader's resource group stays subscribed to the shared coating and grit (kept in
+     * the assets cache for every game), which then holds this mesh, its uniforms and its mask for good:
+     * two trays more on every open. The coating and the grit are not destroyed: the next card draws them.
+     */
+    override destroy(options?: PIXI.DestroyOptions): void {
+        const shader = this.shader
+        const geometry = this.geometry
+        super.destroy(options)
+        // `false`: the programs are PixiJS's, cached and shared by every tray.
+        shader?.destroy(false)
+        geometry?.destroy()
+        this._maskSource.destroy()
+    }
+
     /** Uploads the mask again (MiniGames' `maskVersion` bump): its codes are read as they stand. */
     uploadMask(mask: Mask): void {
         const source = this._maskSource

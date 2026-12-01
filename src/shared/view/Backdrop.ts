@@ -105,12 +105,18 @@ export class Backdrop extends GameObject {
         }
         gsap.killTweensOf(this._video)
         this._video.alpha = 0
-        // The video's texture updates itself from the element every frame: destroyed, it lets go.
+        // Paused first, its texture's updates off: PixiJS's `VideoSource.destroy()` asks the video for its next
+        // frame (`requestVideoFrameCallback`) while it still plays, then empties it, so that frame never comes and
+        // the request keeps the source, the video and this backdrop (its listeners) for good, one more each open.
+        element.pause()
         const played = this._video.texture
         this._video.texture = PIXI.Texture.EMPTY
-        if (played !== PIXI.Texture.EMPTY) played.destroy(true)
+        if (played !== PIXI.Texture.EMPTY) {
+            if (played.source instanceof PIXI.VideoSource) played.source.autoUpdate = false
+            // The video's texture updates itself from the element every frame: destroyed, it lets go.
+            played.destroy(true)
+        }
         this._playing = false
-        element.pause()
         element.removeAttribute('src')
         element.load()
         this._element = undefined
