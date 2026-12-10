@@ -20,8 +20,9 @@ export function bindPlay(view: CardView, play: CardPlay, card: ScratcherCard, so
         if (report === 'stroke') play.strokeStart()
         else if (report === 'cell') play.cellRevealed(tray, index)
         else if (report === 'box') play.boxDone(tray)
-        else if (report === 'down') sounds?.touched(tray)
-        else if (report === 'up') sounds?.released(tray)
+        else if (report === 'down') sounds?.touched(tray, value === 1)
+        else if (report === 'up') sounds?.released(tray, value)
+        else if (report === 'haptic') sounds?.scratchFelt()
         else if (report === 'speed') sounds?.speed(tray, value)
     }
 

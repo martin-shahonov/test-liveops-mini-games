@@ -1,6 +1,7 @@
 import { gsap, Sound, type IMediaInstance } from '@betty-mini-games/test-liveops-sdk'
 
 import type { SoundSpec } from '../ported/runtime'
+import { extrasMayLoad } from './loadGate'
 
 /** One of the skin's sounds: its files, each a `Sound` once loaded, played in turn or at random. */
 export class Voice {
@@ -14,7 +15,13 @@ export class Voice {
         onError: (url: string, error: unknown) => void,
     ) {
         this.files = _spec.files.map(() => null)
-        _spec.files.forEach((url, i) => {
+        // After the art the game is waiting for (see `loadGate.ts`).
+        void extrasMayLoad().then(() => this.load(onError))
+    }
+
+    protected load(onError: (url: string, error: unknown) => void): void {
+        if (this._destroyed) return
+        this._spec.files.forEach((url, i) => {
             Sound.from({
                 url,
                 preload: true,

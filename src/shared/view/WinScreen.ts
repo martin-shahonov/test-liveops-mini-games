@@ -12,6 +12,8 @@ import { Glow } from './Glow'
 import { VfxEffect } from './VfxEffect'
 import { WinCounter } from './WinCounter'
 import { WinLockup, lockupLightImages } from './WinLockup'
+import { sheetImages } from './sheetTexture'
+import { extrasMayLoad } from '../sound/loadGate'
 
 const TIERS: readonly WinArtTier[] = ['nice', 'mega', 'max']
 
@@ -50,23 +52,59 @@ export type WinScreenOptions = {
  * dim with the win's own art; `outAt` into that, all of it plays out; `handOverAfterOutMs`
  * after, the win is over. Run on GSAP, so it pauses with the game.
  */
+/**
+ * Every image the win screen draws but its lockups' lights (which load for the tier a claim names):
+ * the words, the coin and its flip, the counter's font, the sparks', shower's and particles' art, and
+ * the glow behind the piece.
+ */
+export function winScreenImages(art: WinScreenArt, glow?: WinScreenOptions['glow']): string[] {
+    const urls = new Set<string>()
+    for (const tier of Object.values(art.tiers)) {
+        urls.add(tier.lockup.words.tier.source)
+        urls.add(tier.lockup.words.win.source)
+    }
+    urls.add(art.coin.source)
+    sheetImages([art.coin.flip?.clip, glow?.intro, glow?.idle]).forEach((url) => urls.add(url))
+    urls.add(String(art.counter.font.source))
+    for (const bundle of [art.sparks, art.shower.bundle, art.particles.bundle]) {
+        Object.values(bundle.textures).forEach((url) => urls.add(url))
+    }
+    return [...urls]
+}
+
 export class WinScreen {
     readonly under = new PIXI.Container()
     readonly over = new PIXI.Container()
-    readonly glow?: Glow
-    readonly sparks: VfxEffect
+    // Made once the win screen's art is in (`ready`): a game shows before it.
+    glow?: Glow
+    sparks!: VfxEffect
     protected _dim = new PIXI.Graphics()
-    protected _showers: Record<WinArtTier, VfxEffect>
-    protected _particles: Record<WinArtTier, VfxEffect>
-    readonly lockup: WinLockup
-    readonly counter: WinCounter
+    protected _showers!: Record<WinArtTier, VfxEffect>
+    protected _particles!: Record<WinArtTier, VfxEffect>
+    lockup!: WinLockup
+    counter!: WinCounter
+    /** Settles once the win screen is made: its art loaded after the game's own (`loadGate.ts`). */
+    readonly ready: Promise<void>
+    protected _built = false
+    protected _laidOut?: { fit: BoardFit; frame: { width: number; height: number } }
     protected _timeline?: gsap.core.Timeline
     protected _loading = new Map<WinArtTier, Promise<void>>()
     /** What the landing lit besides (the rim's and the sector's glows), faded out with the win glow. */
     protected _lit: PIXI.Container[] = []
 
     constructor(protected _options: WinScreenOptions) {
-        const { art, glow } = _options
+        const urls = winScreenImages(_options.art, _options.glow)
+        this.ready = extrasMayLoad()
+            .then(() => PIXI.Assets.load(urls.map((url) => ({ alias: url, src: url }))))
+            .then(() => this.build())
+        this.ready.catch((error) => console.warn('[win screen] its art did not load', error))
+    }
+
+    /** Its pieces, from art now loaded, in the order they always had. */
+    protected build(): void {
+        // Its game went while the art loaded.
+        if (this._built || this.under.destroyed || this.over.destroyed) return
+        const { art, glow } = this._options
         if (glow) {
             this.glow = new Glow([glow.intro, glow.idle], { loop: true })
             this.under.addChild(this.glow)
@@ -88,9 +126,13 @@ export class WinScreen {
             this.lockup,
             this.counter,
         )
+        this._built = true
+        if (this._laidOut) this.layout(this._laidOut)
     }
 
     layout(layout: { fit: BoardFit; frame: { width: number; height: number } }): void {
+        this._laidOut = layout
+        if (!this._built) return
         const { fit, frame } = layout
         const { art } = this._options
         const bounds = { width: frame.width, height: frame.height }
@@ -124,7 +166,8 @@ export class WinScreen {
         let loading = this._loading.get(tier)
         if (!loading) {
             const urls = lockupLightImages(this._options.art, tier)
-            loading = PIXI.Assets.load(urls.map((url) => ({ alias: url, src: url }))).then(
+            // After the win screen itself, whose lockup they light.
+            loading = this.ready.then(() => PIXI.Assets.load(urls.map((url) => ({ alias: url, src: url })))).then(
                 () => undefined,
                 (error) => {
                     this._loading.delete(tier)
@@ -146,6 +189,9 @@ export class WinScreen {
 
     /** Plays `win` from the landing. `over` settles once it is over and Spin may come back. */
     show(win: WinToShow): { over: Promise<void> } {
+        // A win before the win screen's art is in (a spin the moment a game shows, on a slow
+        // connection): it plays as soon as it is.
+        if (!this._built) return { over: this.ready.then(() => this.show(win).over) }
         this.end(0)
         const { art } = this._options
         const tierArt = art.tiers[win.tier]

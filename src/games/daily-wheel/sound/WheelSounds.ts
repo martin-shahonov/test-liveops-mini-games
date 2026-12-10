@@ -1,6 +1,7 @@
 import { gsap, sound, type IMediaInstance } from '@betty-mini-games/test-liveops-sdk'
 
 import { Voice } from '../../../shared/sound/Voice'
+import { ShowerHaptics, WIN_HAPTICS, createHapticGate, haptics } from '../../../shared/haptics'
 
 import type { SoundSpec, WheelSkin } from '../skin/types'
 import type { WinArtTier } from '../../../shared/ported/win/types'
@@ -22,6 +23,18 @@ import {
     wedgeBoundary,
     type MotionKind,
 } from '../ported/wheel/soundCues'
+
+/**
+ * What the player feels, by the moment it marks (MiniGames' `WHEEL_HAPTICS`), whatever the sound:
+ * the Spin press, the throw, a wedge passing the pointer, and the win's (`WIN_HAPTICS`).
+ */
+const WHEEL_HAPTICS = { tap: 'light', launch: 'medium', tick: 'selection' } as const
+
+/**
+ * MiniGames' `TICK_HAPTIC_GAP_MS`: the shortest gap between two wedge ticks felt. At the top speed
+ * the wedges pass over 20 a second, which the hand feels as a buzz, so some pass unfelt there.
+ */
+const TICK_HAPTIC_GAP_MS = 62
 
 type SoundKey = 'ambience' | 'shimmer' | 'tap' | 'launch' | 'spinLoop' | 'tick' | 'win' | 'coinBurst'
 
@@ -52,6 +65,8 @@ export class WheelSounds {
     protected _lastHandTick = -Infinity
     protected _restTimer?: ReturnType<typeof setTimeout>
     protected _destroyed = false
+    protected _tickFelt = createHapticGate(TICK_HAPTIC_GAP_MS)
+    protected _shower = new ShowerHaptics()
 
     constructor(
         skin: WheelSkin,
@@ -64,10 +79,10 @@ export class WheelSounds {
             keys.map((key) => [key, new Voice(specs[key] ?? { files: [], seconds: 0 }, onError)]),
         ) as Record<SoundKey, Voice>
         // Only the landed tier's coin bed is ever needed: each loads as a claim names it (`prepareWin`).
-        this._bedSpecs = (specs.coinBed ?? {}) as Partial<Record<WinArtTier, SoundSpec>>
+        this._bedSpecs = (specs.coinBed ?? {}) as Partial<Record<WinArtTier, SoundSpec & { loudCoinsMs?: readonly number[] }>>
     }
 
-    protected _bedSpecs: Partial<Record<WinArtTier, SoundSpec>>
+    protected _bedSpecs: Partial<Record<WinArtTier, SoundSpec & { loudCoinsMs?: readonly number[] }>>
 
     get muted(): boolean {
         return sound.context.muted
@@ -118,6 +133,7 @@ export class WheelSounds {
     /** Spin is pressed. A flick makes no press, so it has none. */
     tap(): void {
         this._voices.tap.play()
+        haptics.play(WHEEL_HAPTICS.tap)
     }
 
     /** A spin has started: the throw sounds on its first forward reading, the glints count again after it. */
@@ -145,10 +161,15 @@ export class WheelSounds {
             this._throw.rest()
             this.airOff()
         } else if (believed) {
-            if (this._throw.read(velocity)) this._voices.launch.play()
+            if (this._throw.read(velocity)) {
+                this._voices.launch.play()
+                haptics.play(WHEEL_HAPTICS.launch)
+            }
             this.air(share)
         }
         if (boundariesPassed(last.boundary, boundary, count) === 0) return
+        // Every wedge crossing is felt, by a spin or a hand, as the gate allows (MiniGames' `felt`).
+        if (this._tickFelt(now)) haptics.play(WHEEL_HAPTICS.tick)
         // A finger can turn the wheel faster than any spin: its ticks are held to the gap at the top speed.
         if (kind === MOTION.hand) {
             if (now - this._lastHandTick < SPIN_TIMING.cruiseMs / Math.max(1, count)) return
@@ -207,6 +228,7 @@ export class WheelSounds {
     /** The landing: the win's tier sounds as its glow starts, and the ambience makes room. */
     landed(tier: WinArtTier): void {
         this._voices.win.play({ index: tier === 'nice' ? 0 : tier === 'mega' ? 1 : 2 })
+        this._shower.winFelt(WIN_HAPTICS.win[tier])
         const { volume, seconds } = ambienceMove(true)
         this.moveAmbience(volume, seconds)
     }
@@ -215,10 +237,12 @@ export class WheelSounds {
     showerStarted(tier: WinArtTier): void {
         this._voices.coinBurst.play()
         this._beds[tier]?.play()
+        this._shower.started(this._bedSpecs[tier]?.loudCoinsMs)
     }
 
     /** The coins have fallen: the ambience comes back. */
     showerEnded(): void {
+        this._shower.stop()
         const { volume, seconds } = ambienceMove(false)
         this.moveAmbience(volume, seconds)
     }
@@ -228,6 +252,7 @@ export class WheelSounds {
         if (this._destroyed) return
         this._destroyed = true
         clearTimeout(this._restTimer)
+        this._shower.stop()
         gsap.killTweensOf(this._ambienceLevel)
         this._airFade?.kill()
         this._ambience?.stop()

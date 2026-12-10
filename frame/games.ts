@@ -5,6 +5,16 @@ import { PIXI, sound } from '@betty-mini-games/test-liveops-sdk'
 
 import { forgetCutFrames } from '../src/shared/view/sheetTexture'
 
+export { holdExtrasWhile } from '../src/shared/sound/loadGate'
+
+/**
+ * The art is fetched all at once, not through PixiJS's decoding workers: their pool is as large as
+ * `navigator.hardwareConcurrency`, which phones' WebViews report as 2 to 4, so a game's ~45 images
+ * came two or four at a time, one round trip after another: seconds on a phone's connection. The
+ * main thread still only starts each decode (`createImageBitmap` decodes off it).
+ */
+PIXI.Assets.setPreferences({ preferWorkers: false })
+
 export { DailyWheelGame } from '../src/games/daily-wheel/DailyWheelGame'
 export { DailyScratcherGame } from '../src/games/daily-scratcher/DailyScratcherGame'
 export { assetsUrl as wheelBase } from '../src/games/daily-wheel'

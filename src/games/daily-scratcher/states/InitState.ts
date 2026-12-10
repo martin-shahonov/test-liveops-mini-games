@@ -29,6 +29,7 @@ export class DailyScratcherInitState extends InitStateAction {
             this.card.topRow.muted = true
         }
         this.card.on('sound', () => {
+            this.model.sounds.tapFelt()
             this.model.muted = this.model.sounds.toggleMuted()
             this.card.topRow.muted = this.model.muted
         })

@@ -46,17 +46,6 @@ export function cardAssets(skin: ScratcherSkin, card: ScratcherCard, base: strin
             sheet.images.forEach((url) => urls.add(url))
         }
     }
-    // The win screen, but for the lockups' lights, which load for the tier a claim names.
-    const win = skin.winScreen
-    for (const tier of Object.values(win.tiers)) {
-        urls.add(tier.lockup.words.tier.source)
-        urls.add(tier.lockup.words.win.source)
-    }
-    urls.add(win.coin.source)
-    win.coin.flip?.clip.images.forEach((url) => urls.add(url))
-    urls.add(String(win.counter.font.source))
-    for (const bundle of [win.sparks, win.shower.bundle, win.particles.bundle]) {
-        Object.values(bundle.textures).forEach((url) => urls.add(url))
-    }
+    // Not the win screen's: it loads its own right after (`WinScreen.ready`).
     return [...urls].map((url) => ({ alias: url, src: url }))
 }

@@ -17,8 +17,11 @@
 //   { "cmd": "art", "game", "tier"? }     + the game made, its art loaded and drawn once, out of sight
 //
 // The frame answers `level:<step>` when it reaches one (`level:shell` once the page is up),
-// `ready:<game>` each time a game is prepared out of sight, `error:<text>` if a step failed, and
-// `closed` when the player closes the game. `{ "game", "tier"? }` alone is `play`.
+// `ready:<game>` each time a game is prepared out of sight, `progress:<game>:<0..1>` while its art
+// loads (the host's coin loader fills with it), `level:playing` each time a `play` has the game on
+// screen (again too, for a game already shown), `error:<text>` if a step failed, and `closed` when
+// the player closes the game. `haptic:<feel>` / `haptic:[...]`: a haptic for the app to play
+// (src/shared/haptics.ts). `{ "game", "tier"? }` alone is `play`.
 // `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the panel's game.
 type Games = typeof import('./games')
 type Game = InstanceType<Games['DailyWheelGame']> | InstanceType<Games['DailyScratcherGame']>
@@ -28,7 +31,7 @@ const LEVELS = ['shell', 'code', 'engine', 'art', 'playing'] as const
 type Level = (typeof LEVELS)[number]
 type Wanted = { game: string; tier?: string }
 type Command = {
-    cmd: 'code' | 'engine' | 'art' | 'play' | 'preload' | 'teardown'
+    cmd: 'code' | 'engine' | 'art' | 'play' | 'preload' | 'preload-next' | 'teardown'
     game?: string
     tier?: string
     games?: Wanted[]
@@ -125,8 +128,20 @@ async function prepare(id: string, tier?: string): Promise<Entry> {
     lib.ownVideos(id)
     lib.holdVideos(id, true)
     lib.runSharedTicker(true)
+    // How far its art has loaded, for the host's loader: in steps of 2 %, so the bridge stays quiet.
+    let told = -1
+    const progress = (value: number) => {
+        const step = Math.floor(Math.min(1, Math.max(0, value)) * 50) / 50
+        if (step <= told) return
+        told = step
+        tellHost(`progress:${id}:${step}`)
+    }
+    progress(0)
+    const preparing = instance.prepare(progress)
+    // Its sounds and its win screen's art download after the art it shows with, not alongside it.
+    lib.holdExtrasWhile(preparing)
     try {
-        await instance.prepare()
+        await preparing
     } catch (error) {
         discard(entry)
         throw error
@@ -154,7 +169,12 @@ function discard(entry: Entry): void {
 
 async function play(id: string, tier?: string): Promise<void> {
     const entry = await prepare(id, tier)
-    if (shown === entry) return
+    // Already on screen (the host hid the frame while it waited, then asked again): still answered,
+    // so the host's loader knows the game is there.
+    if (shown === entry) {
+        reach('playing')
+        return
+    }
     // Another game on screen: it goes first (made again out of sight, if preloaded).
     if (shown) close(shown, false)
     // For the probe: the open it measures starts here, at the play.
@@ -204,16 +224,41 @@ function close(entry: Entry, byPlayer: boolean): void {
     else if (games.size) reach('art')
 }
 
-/** Keeps the host's list ready: those games made out of sight; the others let go. */
-async function preload(list: Wanted[]): Promise<void> {
+/**
+ * Keeps the host's list ready: those games made out of sight, one at a time (`preloadNext`); the
+ * others let go.
+ */
+function preload(list: Wanted[]): void {
     wanted = list
     for (const entry of [...games.values()]) {
         if (entry !== shown && !list.some((want) => want.game === entry.id)) discard(entry)
     }
-    for (const want of list) {
-        // The one on screen is made again after it closes.
-        if (shown?.id !== want.game) await prepare(want.game, want.tier)
+    run({ cmd: 'preload-next' })
+}
+
+/** `play` commands waiting in the queue: the preload steps let them go first. */
+let playsWaiting = 0
+
+/**
+ * The next game of the host's list made out of sight, then the step after it queued again. A tap
+ * never waits behind the whole list: a `play` waiting in the queue goes first (the step queues
+ * itself again behind it), so a cold tap waits only for its own game, and at most for one other
+ * already being made.
+ */
+async function preloadNext(): Promise<void> {
+    if (playsWaiting > 0) {
+        run({ cmd: 'preload-next' })
+        return
     }
+    // The one on screen is made again after it closes.
+    const next = wanted.find((want) => {
+        if (shown?.id === want.game) return false
+        const have = games.get(want.game)
+        return !have || have.tier !== want.tier
+    })
+    if (!next) return
+    await prepare(next.game, next.tier)
+    run({ cmd: 'preload-next' })
 }
 
 /**
@@ -242,13 +287,15 @@ window.addEventListener('pagehide', () => {
 /** One command at a time, in order. */
 let queue: Promise<unknown> = Promise.resolve()
 function run(command: Command): void {
+    if (command.cmd === 'play') playsWaiting += 1
     queue = queue.then(async () => {
         try {
             if (command.cmd === 'code') await toCode()
             else if (command.cmd === 'engine') await toEngine()
             else if (command.cmd === 'art') await prepare(command.game ?? 'daily-wheel', command.tier)
             else if (command.cmd === 'play') await play(command.game ?? 'daily-wheel', command.tier)
-            else if (command.cmd === 'preload') await preload(command.games ?? [])
+            else if (command.cmd === 'preload') preload(command.games ?? [])
+            else if (command.cmd === 'preload-next') await preloadNext()
             else if (command.cmd === 'teardown') await teardownAll()
         } catch (error) {
             console.error(`[daily-games] ${command.cmd} failed`, error)
@@ -257,6 +304,8 @@ function run(command: Command): void {
             // A game that could not start must not leave the host's frame over the app.
             if (command.cmd === 'play') tellHost('closed')
             reach(level)
+        } finally {
+            if (command.cmd === 'play') playsWaiting -= 1
         }
     })
 }
@@ -351,3 +400,6 @@ mark('shell-ready')
 reach('shell')
 const start = params.get('stage')
 if (start === 'code' || start === 'engine') run({ cmd: start })
+// In the app (or an iframe), the games' code (PixiJS, Spine, GSAP, sound) loads as soon as the page
+// is up rather than with the first command: a tap right after the app opens does not wait for it.
+else if (inHost) run({ cmd: 'code' })

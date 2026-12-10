@@ -1,0 +1,5 @@
+# Cloudflare Pages: the built code's files carry a hash of their content in their names, so a
+# WebView keeps them for good instead of asking again on every open. The frame's page and the art
+# (not fingerprinted) keep Pages' default: checked on each load.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

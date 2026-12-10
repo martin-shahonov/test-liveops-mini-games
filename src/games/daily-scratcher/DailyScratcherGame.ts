@@ -134,6 +134,12 @@ export class DailyScratcherGame extends Game {
         this._sounds = model.sounds
         const { onClose } = this._options
         model.onClose = onClose
-        if (onClose) (this._views[0] as CardView).on('close', onClose)
+        if (onClose) {
+            ;(this._views[0] as CardView).on('close', () => {
+                // MiniGames' close taps for itself.
+                model.sounds.tapFelt()
+                onClose()
+            })
+        }
     }
 }

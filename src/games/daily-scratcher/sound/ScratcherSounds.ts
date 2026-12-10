@@ -1,6 +1,7 @@
 import { gsap, sound, type IMediaInstance } from '@betty-mini-games/test-liveops-sdk'
 
 import { Voice, rampVolume } from '../../../shared/sound/Voice'
+import { ShowerHaptics, WIN_HAPTICS, haptics } from '../../../shared/haptics'
 import type { SoundSpec } from '../../../shared/ported/runtime'
 import type { WinArtTier } from '../../../shared/ported/win/types'
 import type { Tray } from '../ported/screenState'
@@ -26,6 +27,29 @@ type SoundKey = 'ambience' | 'tap' | 'scratch' | 'reveal' | 'match' | 'quick' | 
 
 /** The ambience fades in over this as the card shows. */
 const AMBIENCE_IN_SECONDS = 0.5
+
+/**
+ * What the player feels, by the moment it marks (MiniGames' `SCRATCHER_HAPTICS`), whatever the
+ * sound: a press, the coin biting the coating or touching cleared ground, a scratch tick, the lift
+ * after a stroke, the reveal burst, and the win's (`WIN_HAPTICS`).
+ */
+const SCRATCHER_HAPTICS = {
+    tap: 'light',
+    touchCoating: 'rigid',
+    touchCleared: 'light',
+    scratch: 'selection',
+    release: 'selection',
+    reveal: 'success',
+} as const
+
+/** MiniGames' `RELEASE_FELT_POINTS`: the shortest stroke whose lift is felt. */
+const RELEASE_FELT_POINTS = 22
+
+/**
+ * MiniGames' `BURST_HOLD_MS`: after the reveal burst no scratch tick or lift is felt this long, and
+ * where a feel cuts the one playing (Android) no touch either, so the burst is not cut short.
+ */
+const BURST_HOLD_MS = 200
 
 /** MiniGames' `createHapticGate`: true at most once every `gapMs`. */
 function gate(gapMs: number): (now: number) => boolean {
@@ -56,6 +80,8 @@ export class ScratcherSounds implements PlayCues {
     protected _destroyed = false
     protected _tickGate = gate(REVEAL_TICK_GAP_MS)
     protected _chimeGate = gate(REVEAL_TICK_GAP_MS)
+    protected _burstAt = -Infinity
+    protected _shower = new ShowerHaptics()
 
     constructor(skin: ScratcherSkin) {
         const specs = (skin.sounds ?? {}) as unknown as Record<string, SoundSpec>
@@ -86,6 +112,12 @@ export class ScratcherSounds implements PlayCues {
     // The play's cues (`PlayCues`).
     tap(): void {
         this._voices.tap.play()
+        haptics.play(SCRATCHER_HAPTICS.tap)
+    }
+
+    /** A press felt with no sound of its own here: the top row's close and sound buttons. */
+    tapFelt(): void {
+        haptics.play(SCRATCHER_HAPTICS.tap)
     }
     quick(): void {
         this._voices.quick.play({ volume: QUICK_VOLUME })
@@ -102,7 +134,20 @@ export class ScratcherSounds implements PlayCues {
     match(): void {
         if (this._chimeGate(performance.now())) this._voices.match.play({ volume: MATCH_VOLUME })
     }
-    burst(): void {}
+    /** The reveal burst, once per card: at the first match, or at the end of the reveal when nothing matched. */
+    burst(): void {
+        this._burstAt = performance.now()
+        haptics.play(SCRATCHER_HAPTICS.reveal)
+    }
+
+    protected get _inBurst(): boolean {
+        return performance.now() - this._burstAt < BURST_HOLD_MS
+    }
+
+    /** A scratch tick, every `SCRATCH_TICK.points` the finger travels on the coating. */
+    scratchFelt(): void {
+        if (!this._inBurst) haptics.play(SCRATCHER_HAPTICS.scratch)
+    }
     lift(): void {
         this._speeds = { winning: 0, yours: 0 }
         this._fingers = { winning: false, yours: false }
@@ -113,13 +158,18 @@ export class ScratcherSounds implements PlayCues {
         this._speeds[tray] = 0
     }
 
-    /** A finger went down on `tray`. */
-    touched(tray: Tray): void {
+    /** A finger went down on `tray`, on the coating or on ground already cleared. */
+    touched(tray: Tray, onCoating = true): void {
         this._fingers[tray] = true
+        // Held for the burst only where it would cut the burst short: iOS plays the two over each other.
+        if (!haptics.cuts || !this._inBurst) {
+            haptics.play(onCoating ? SCRATCHER_HAPTICS.touchCoating : SCRATCHER_HAPTICS.touchCleared)
+        }
     }
 
-    /** A finger lifted off `tray`: the loop goes once no finger is left. */
-    released(tray: Tray): void {
+    /** A finger lifted off `tray` after `travelled` points: the loop goes once no finger is left. */
+    released(tray: Tray, travelled = 0): void {
+        if (travelled >= RELEASE_FELT_POINTS && !this._inBurst) haptics.play(SCRATCHER_HAPTICS.release)
         this._fingers[tray] = false
         this._speeds[tray] = 0
         if (this._fingers.winning || this._fingers.yours) return
@@ -175,6 +225,7 @@ export class ScratcherSounds implements PlayCues {
     /** The win screen starts: its tier's sound, and the ambience makes room. */
     win(tier: WinArtTier): void {
         this._voices.win.play({ index: tier === 'nice' ? 0 : tier === 'mega' ? 1 : 2 })
+        this._shower.winFelt(WIN_HAPTICS.win[tier])
         const { volume, seconds } = ambienceMove(true)
         if (this._ambience) rampVolume(this._ambience, volume, seconds)
     }
@@ -182,9 +233,11 @@ export class ScratcherSounds implements PlayCues {
     showerStarted(tier: WinArtTier): void {
         this._voices.coinBurst.play()
         this._beds[tier]?.play()
+        this._shower.started((this._bedSpecs[tier] as { loudCoinsMs?: readonly number[] } | undefined)?.loudCoinsMs)
     }
 
     showerEnded(): void {
+        this._shower.stop()
         const { volume, seconds } = ambienceMove(false)
         if (this._ambience) rampVolume(this._ambience, volume, seconds)
     }
@@ -194,6 +247,7 @@ export class ScratcherSounds implements PlayCues {
         if (this._destroyed) return
         this._destroyed = true
         clearTimeout(this._restTimer)
+        this._shower.stop()
         gsap.killTweensOf(this)
         this._ambience?.stop()
         this._scratch?.stop()
