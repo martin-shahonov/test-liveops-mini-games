@@ -131,6 +131,16 @@ function restOf(item: PIXI.Container): { y: number; alpha: number } {
 const present = (items: readonly (PIXI.Container | undefined)[]) =>
     items.filter((item): item is PIXI.Container => !!item && !item.destroyed)
 
+/**
+ * How the pieces come in. `fade: false` (with the morph, which draws the whole game from the tile):
+ * every piece is drawn from the first frame, and only settles, `rise` of its group's height and
+ * `delay` seconds later, as the morph lands; the top row alone still fades in.
+ */
+export type EntranceOptions = { fade?: boolean; delay?: number; rise?: number }
+
+/** The pieces with the morph: drawn at once, settling as it lands. */
+export const MORPH_ENTRANCE: EntranceOptions = { fade: false, delay: 0.34, rise: 0.4 }
+
 /** How long the way in takes, seconds, to its last piece settled. */
 export const APPEAR_SECONDS = 0.62
 /** How long the way out takes, seconds. */
@@ -141,8 +151,35 @@ export const DISAPPEAR_SECONDS = 0.34
  * Motion everything only fades, together. Sets the first state at once, so a frame drawn right after
  * shows the start of it, not the game in place.
  */
-export function appear({ stage, groups, covered }: Entrance): void {
+export function appear({ stage, groups, covered }: Entrance, options: EntranceOptions = {}): void {
     const still = prefersReducedMotion()
+    const fade = options.fade ?? true
+    const later = options.delay ?? 0
+    const riseBy = options.rise ?? 1
+    if (!fade) {
+        for (const item of present(stage)) {
+            gsap.killTweensOf(item)
+            item.alpha = restOf(item).alpha
+        }
+        for (const group of groups) {
+            for (const item of present(group.items)) {
+                const rest = restOf(item)
+                gsap.killTweensOf(item)
+                if (!group.rise) {
+                    // The top row: its buttons come once the game is in place.
+                    item.alpha = 0
+                    gsap.to(item, { alpha: rest.alpha, duration: 0.24, delay: still ? 0 : later + group.at, ease: 'power1.out' })
+                    continue
+                }
+                item.alpha = rest.alpha
+                item.y = rest.y
+                if (still) continue
+                item.y = rest.y + group.rise * riseBy
+                gsap.to(item, { y: rest.y, duration: 0.46, delay: later + group.at, ease: 'back.out(2.2)' })
+            }
+        }
+        return
+    }
     if (covered) {
         const items = present(covered.items)
         for (const item of items) item.visible = false
@@ -171,8 +208,19 @@ export function appear({ stage, groups, covered }: Entrance): void {
 }
 
 /** The way out, the way in reversed and quicker: the pieces drop away, the stage fades last. */
-export function disappear({ stage, groups, covered }: Entrance): Promise<void> {
+export function disappear({ stage, groups, covered }: Entrance, options: EntranceOptions = {}): Promise<void> {
     const still = prefersReducedMotion()
+    if (options.fade === false) {
+        // With the morph: the game shrinks back whole; only the top row goes first.
+        for (const group of groups) {
+            if (group.rise) continue
+            for (const item of present(group.items)) {
+                gsap.killTweensOf(item)
+                gsap.to(item, { alpha: 0, duration: 0.12, ease: 'power1.in' })
+            }
+        }
+        return Promise.resolve()
+    }
     if (covered) for (const item of present(covered.items)) item.visible = false
     const last = groups.length - 1
     groups.forEach((group, i) => {
@@ -189,4 +237,147 @@ export function disappear({ stage, groups, covered }: Entrance): Promise<void> {
         gsap.to(item, { alpha: 0, duration: 0.26, delay: still ? 0 : 0.08, ease: 'power1.in' })
     }
     return new Promise((resolve) => setTimeout(resolve, (still ? 0.22 : DISAPPEAR_SECONDS) * 1000 * SLOW))
+}
+
+/** A box on the screen, in the frame's points (the app's root coordinates: the frame fills it). */
+export type Box = { x: number; y: number; width: number; height: number }
+
+/** The way in from the tile: out past the screen a touch and back (`back.out`), seconds. */
+export const MORPH_IN_SECONDS = 0.62
+/** The way back into the tile: a small swell first (`back.in`), seconds. */
+export const MORPH_OUT_SECONDS = 0.44
+/** The lobby tiles' gold, for the rim the morph starts and ends with. */
+const RIM_GOLD = 0xffc700
+
+/**
+ * The game opening out of the lobby tile the player tapped, drawn by the game itself so it is sharp
+ * on every platform: a mask (a stencil) that starts as the tile's circle, over the tile, with the
+ * whole game drawn inside it as the tile would show it (scaled to cover it), and opens out to the full
+ * screen while its corners straighten, past the screen a touch and back; a gold rim like the tile's
+ * fades as it opens. `out` is the same reversed: a swell, then back into the tile's circle. Without a
+ * tile (For You, the FTUX), it opens from a rounded card in the middle of the screen.
+ */
+export class Morph {
+    protected _mask = new PIXI.Graphics()
+    protected _rim = new PIXI.Graphics()
+    protected _progress = { p: 1 }
+    protected _start: Box & { r: number } = { x: 0, y: 0, width: 0, height: 0, r: 0 }
+
+    constructor(
+        protected _app: PIXI.Application,
+        protected _view: PIXI.Container,
+    ) {
+        this._mask.eventMode = 'none'
+        this._rim.eventMode = 'none'
+    }
+
+    protected get size(): { width: number; height: number } {
+        return { width: this._app.screen.width, height: this._app.screen.height }
+    }
+
+    protected from(box: Box | undefined): Box & { r: number } {
+        const { width, height } = this.size
+        if (box && box.width > 0 && box.height > 0) return { ...box, r: Math.min(box.width, box.height) / 2 }
+        const w = width * 0.6
+        const h = height * 0.6
+        return { x: (width - w) / 2, y: (height - h) / 2, width: w, height: h, r: 28 }
+    }
+
+    /** The game at `p` (0: the tile; 1: the screen; past 1, a touch past the screen). */
+    protected draw(): void {
+        const { p } = this._progress
+        const { width: W, height: H } = this.size
+        const start = this._start
+        const lerp = (a: number, b: number) => a + (b - a) * p
+        const x = lerp(start.x, 0)
+        const y = lerp(start.y, 0)
+        const w = Math.max(1, lerp(start.width, W))
+        const h = Math.max(1, lerp(start.height, H))
+        const r = Math.max(0, start.r * (1 - Math.min(1, Math.max(0, p))))
+        // The whole game, scaled to cover the box, centred on it.
+        const scale = Math.max(w / W, h / H)
+        this._view.scale.set(scale)
+        this._view.position.set(x + w / 2 - (W * scale) / 2, y + h / 2 - (H * scale) / 2)
+        this._mask.clear().roundRect(x, y, w, h, r).fill(0xffffff)
+        const rim = 1 - Math.min(1, Math.max(0, p / 0.6))
+        this._rim.clear()
+        if (rim > 0.01) {
+            this._rim
+                .roundRect(x, y, w, h, r)
+                .stroke({ width: 8, color: RIM_GOLD, alpha: 0.22 * rim })
+                .roundRect(x, y, w, h, r)
+                .stroke({ width: 2, color: RIM_GOLD, alpha: 0.95 * rim })
+        }
+    }
+
+    protected attach(): void {
+        const stage = this._app.stage
+        if (this._mask.parent !== stage) stage.addChild(this._mask)
+        if (this._rim.parent !== stage) stage.addChild(this._rim)
+        this._view.mask = this._mask
+    }
+
+    /** Back to a plain full-screen game: no mask, no transform. */
+    protected detach(): void {
+        this._view.mask = null
+        this._view.scale.set(1)
+        this._view.position.set(0, 0)
+        this._mask.removeFromParent()
+        this._rim.removeFromParent()
+    }
+
+    /** Opens out of `tile`: its first frame set at once. Settles when the game is in place. */
+    in(tile: Box | undefined): Promise<void> {
+        gsap.killTweensOf(this._progress)
+        if (prefersReducedMotion()) {
+            this.detach()
+            this._view.alpha = 0
+            return new Promise((resolve) =>
+                gsap.to(this._view, { alpha: 1, duration: 0.2, onComplete: () => resolve() }),
+            )
+        }
+        this._view.alpha = 1
+        this._rim.alpha = 1
+        this._start = this.from(tile)
+        this._progress.p = 0
+        this.attach()
+        this.draw()
+        return new Promise((resolve) => {
+            gsap.to(this._progress, {
+                p: 1,
+                duration: MORPH_IN_SECONDS,
+                ease: 'back.out(1.35)',
+                onUpdate: () => this.draw(),
+                onComplete: () => {
+                    this.detach()
+                    resolve()
+                },
+            })
+        })
+    }
+
+    /** Folds back into `tile` (where it came from, if it moved since). */
+    out(tile: Box | undefined): Promise<void> {
+        gsap.killTweensOf(this._progress)
+        if (prefersReducedMotion()) {
+            return new Promise((resolve) =>
+                gsap.to(this._view, { alpha: 0, duration: 0.2, onComplete: () => resolve() }),
+            )
+        }
+        this._start = this.from(tile)
+        this._progress.p = 1
+        this.attach()
+        this.draw()
+        return new Promise((resolve) => {
+            gsap.to(this._progress, {
+                p: 0,
+                duration: MORPH_OUT_SECONDS,
+                ease: 'back.in(1.25)',
+                onUpdate: () => this.draw(),
+            })
+            // Gone into the tile: its last frames fade, so the tile under it takes over.
+            gsap.to(this._view, { alpha: 0, duration: 0.1, delay: MORPH_OUT_SECONDS - 0.1, ease: 'none' })
+            gsap.to(this._rim, { alpha: 0, duration: 0.1, delay: MORPH_OUT_SECONDS - 0.1, ease: 'none', onComplete: () => resolve() })
+        })
+    }
 }
