@@ -1,4 +1,5 @@
 import { PIXI, View, ViewConfig, type ViewAssets } from '@betty-mini-games/test-liveops-sdk'
+import { SoftEdges, embedded, type Entrance } from '../../../shared/embed'
 
 import type { WheelSkin } from '../skin/types'
 import type { WheelSector } from '../../../shared/ported/engine'
@@ -60,7 +61,24 @@ export class BoardView extends View<BoardConfig> {
 
     protected _drag?: WheelDrag
 
+    /** The embedded look's soft edges (`embed.ts`), under the pieces. */
+    protected _soft?: SoftEdges
+
+    /** The stage and the pieces in the order they come in (`appear` / `disappear` in `embed.ts`). */
+    entrance(): Entrance {
+        return {
+            stage: [this._background, this.backdrop, this.floor, this.sides],
+            groups: [
+                { items: [this.win.under, this.disc, this.landingGlows], at: 0.06, rise: 36 },
+                { items: [this.title], at: 0.14, rise: 22 },
+                { items: [this.spin], at: 0.24, rise: 28 },
+                { items: [this.topRow], at: 0.2, rise: 0 },
+            ],
+        }
+    }
+
     override destroy(options?: PIXI.DestroyOptions): void {
+        this._soft?.destroy()
         this._drag?.destroy()
         this._drag = undefined
         super.destroy(options)
@@ -101,6 +119,10 @@ export class BoardView extends View<BoardConfig> {
         this.frameLayer.addChild(this._background, this.backdrop)
         if (this.floor) this.frameLayer.addChild(this.floor)
         if (this.sides) this.frameLayer.addChild(this.sides)
+        if (embedded()) {
+            this._soft = new SoftEdges()
+            this.frameLayer.addChild(this._soft.eraser)
+        }
         // The win glow and the sparks behind the wheel; the rest of the win over all but the top row.
         this.frameLayer.addChild(this.win.under, this.disc, this.title, this.spin, this.landingGlows, this.win.over, this.topRow)
         this.frameLayer.mask = this._mask
@@ -152,6 +174,7 @@ export class BoardView extends View<BoardConfig> {
         this.frameLayer.position.set(frame.left, frame.top)
         this._background.clear().roundRect(0, 0, frame.width, frame.height, frame.radius).fill(BOARD_COLOUR)
         this._mask.clear().roundRect(frame.left, frame.top, frame.width, frame.height, frame.radius).fill(0xffffff)
+        this._soft?.layout(frame.width, frame.height, this.safeArea.top ?? 0)
 
         this.backdrop.layout(layout)
         this.floor?.layout(layout)

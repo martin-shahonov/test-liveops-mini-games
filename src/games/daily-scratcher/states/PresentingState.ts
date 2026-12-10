@@ -1,4 +1,5 @@
 import { PresentingStateAction } from '@betty-mini-games/test-liveops-sdk'
+import { tellHost } from '../../../shared/host'
 
 import type { DailyScratcherModel } from '../DailyScratcherModel'
 import type { CardView } from '../view/CardView'
@@ -30,6 +31,8 @@ export class DailyScratcherPresentingState extends PresentingStateAction {
         this.card.cardGlow.light()
         const { sounds } = this.model
         sounds.win(tier)
+        // The app flies coins from the tile to the balance as the game folds back into it.
+        tellHost(`won:${landing.outcome.coins}`)
         const { over } = this.card.win.show({
             id: scratch,
             tier,

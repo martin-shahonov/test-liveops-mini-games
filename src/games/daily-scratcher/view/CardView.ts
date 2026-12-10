@@ -1,4 +1,5 @@
 import { PIXI, View, ViewConfig, type ViewAssets } from '@betty-mini-games/test-liveops-sdk'
+import { SoftEdges, embedded, type Entrance } from '../../../shared/embed'
 
 import type { ScratcherSkin } from '../ported/skins'
 import type { ScratcherCard } from '../ported/rules'
@@ -104,7 +105,41 @@ export class CardView extends View<CardConfig> {
 
     override destroy(options?: PIXI.DestroyOptions): void {
         PIXI.Ticker.shared.remove(this.pulseStep, this)
+        this._soft?.destroy()
         super.destroy(options)
+    }
+
+    /** The embedded look's soft edges (`embed.ts`), under the card. */
+    protected _soft?: SoftEdges
+
+    /** The stage and the pieces in the order they come in (`appear` / `disappear` in `embed.ts`). */
+    entrance(): Entrance {
+        return {
+            stage: [this._background, this.backdrop, this.backGlow],
+            groups: [
+                {
+                    items: [
+                        this._stills.cardshadow,
+                        this.win.under,
+                        this._stills.card,
+                        this._stills.titlegame,
+                        this.cells.winning,
+                        this.trays.winning,
+                        this.cells.yours,
+                        this.trays.yours,
+                        this.stroke,
+                        this.topPrize,
+                        this.animations,
+                    ],
+                    at: 0.06,
+                    rise: 40,
+                },
+                { items: [this.button], at: 0.24, rise: 28 },
+                { items: [this.topRow], at: 0.2, rise: 0 },
+            ],
+            // The symbols: never seen through a coating half faded (the card's alpha is in by 0.32 s).
+            covered: { items: [this.cells.winning, this.cells.yours], shownAt: 0.34 },
+        }
     }
 
     get layoutNow(): CardLayoutOnScreen | undefined {
@@ -250,6 +285,10 @@ export class CardView extends View<CardConfig> {
 
         this.frameLayer.addChild(this._background, this.backdrop)
         if (this.backGlow) this.frameLayer.addChild(this.backGlow)
+        if (embedded()) {
+            this._soft = new SoftEdges()
+            this.frameLayer.addChild(this._soft.eraser)
+        }
         this.frameLayer.addChild(this._stills.cardshadow, this.win.under, this._stills.card, this._stills.titlegame)
         for (const tray of TRAYS) this.frameLayer.addChild(this.cells[tray], this.trays[tray])
         this.frameLayer.addChild(this.stroke)
@@ -272,6 +311,7 @@ export class CardView extends View<CardConfig> {
         this.frameLayer.position.set(frame.left, frame.top)
         this._background.clear().roundRect(0, 0, frame.width, frame.height, frame.radius).fill(BOARD_COLOUR)
         this._mask.clear().roundRect(frame.left, frame.top, frame.width, frame.height, frame.radius).fill(0xffffff)
+        this._soft?.layout(frame.width, frame.height, this.safeArea.top ?? 0)
 
         this.backdrop.layout(layout)
         for (const name of ['cardshadow', 'card', 'titlegame'] as const) fill(this._stills[name], placed.stills[name][1])

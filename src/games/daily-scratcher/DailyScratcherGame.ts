@@ -1,4 +1,5 @@
 import { DI, Game, ViewAssets, type GameConfig } from '@betty-mini-games/test-liveops-sdk'
+import { appear, disappear } from '../../shared/embed'
 
 import { cardAssets } from './assets'
 import { MockScratcherBackend, type MockOptions, type ScratcherBackend } from './backend/mockBackend'
@@ -141,5 +142,23 @@ export class DailyScratcherGame extends Game {
                 onClose()
             })
         }
+    }
+
+    /**
+     * The embedded look's way in (`embed.ts`): its first state set and drawn at once, so the frame
+     * shows the start of it as it comes into sight.
+     */
+    appear(): void {
+        const view = this._views[0] as CardView | undefined
+        if (!view || view.destroyed) return
+        appear(view.entrance())
+        this.app.render()
+    }
+
+    /** The embedded look's way out, while the app folds the game back into its tile. */
+    disappear(): Promise<void> {
+        const view = this._views[0] as CardView | undefined
+        if (!view || view.destroyed) return Promise.resolve()
+        return disappear(view.entrance())
     }
 }

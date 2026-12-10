@@ -74,6 +74,8 @@ uniform vec4 uFadeRects[${MAX_CELLS}];
 uniform float uFades[${MAX_CELLS}];
 uniform float uFadeR;
 uniform float uCells;
+// The mesh's world alpha and tint (PixiJS's local uniforms): a card fading in or out fades its coatings too.
+uniform vec4 uColor;
 
 // The cubic B-spline over the mask, its texels at their centres, from four bilinear reads.
 float maskAt(vec2 p) {
@@ -191,7 +193,7 @@ void main() {
   float wipe = clamp((uBand.w - t) / max(1e-4, uBand.w - uBand.z), 0.0, 1.0);
   keep *= 1.0 - wipe * inCut;
   keep *= 1.0 - uFloor;
-  finalColor = c * keep;
+  finalColor = c * keep * uColor.a;
 #if DEBUG == 1
   finalColor = coatingAt(p);
 #elif DEBUG == 2

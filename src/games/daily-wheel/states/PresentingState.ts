@@ -1,4 +1,5 @@
 import { PresentingStateAction } from '@betty-mini-games/test-liveops-sdk'
+import { tellHost } from '../../../shared/host'
 
 import type { DailyWheelModel } from '../DailyWheelModel'
 import type { BoardView } from '../view/BoardView'
@@ -35,6 +36,8 @@ export class DailyWheelPresentingState extends PresentingStateAction {
         }
         const { sounds } = this.model
         sounds.landed(tier)
+        // The app flies coins from the tile to the balance as the game folds back into it.
+        tellHost(`won:${landing.reward.winAmount}`)
         const { over } = board.win.show({
             id: spin,
             tier,

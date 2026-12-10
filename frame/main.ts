@@ -20,8 +20,10 @@
 // `ready:<game>` each time a game is prepared out of sight, `progress:<game>:<0..1>` while its art
 // loads (the host's coin loader fills with it), `level:playing` each time a `play` has the game on
 // screen (again too, for a game already shown), `error:<text>` if a step failed, and `closed` when
-// the player closes the game. `haptic:<feel>` / `haptic:[...]`: a haptic for the app to play
-// (src/shared/haptics.ts). `{ "game", "tier"? }` alone is `play`.
+// the player closes the game.
+// Embedded (`?embed=1`): `closing` as the player closes it, while it goes out in steps, then
+// `closed`; and `won:<amount>` as a win lands, for the app's coins to the balance.
+// `haptic:<feel>` / `haptic:[...]`: a haptic for the app to play (src/shared/haptics.ts). `{ "game", "tier"? }` alone is `play`.
 // `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the panel's game.
 type Games = typeof import('./games')
 type Game = InstanceType<Games['DailyWheelGame']> | InstanceType<Games['DailyScratcherGame']>
@@ -40,6 +42,12 @@ type Command = {
 const params = new URLSearchParams(location.search)
 /** `?keepArt=1`: keep a closed game's art for the next open, instead of releasing it. */
 const keepArt = params.has('keepArt')
+/**
+ * `?embed=1`: the embedded look (src/shared/embed.ts), which only the app's embedded host asks for:
+ * soft stage edges over the app's blurred lobby, the game coming in in steps, and going out the same
+ * way (`closing`, then `closed` once it has) while the app folds it back into its lobby tile.
+ */
+const embed = params.has('embed') && params.get('embed') !== '0'
 const inHost = Boolean((window as RNWindow).ReactNativeWebView) || window.parent !== window
 
 function tellHost(data: string): void {
@@ -116,7 +124,7 @@ async function prepare(id: string, tier?: string): Promise<Entry> {
     // Out of sight until `play`, its canvas laid out for the screen all the same.
     container.style.visibility = 'hidden'
     document.body.appendChild(container)
-    const onClose = () => close(entry, true)
+    const onClose = () => void closeByPlayer(entry)
     const instance: Game =
         id === 'daily-scratcher'
             ? new lib.DailyScratcherGame({ base: lib.scratcherBase, placement: 'daily', container, onClose })
@@ -180,6 +188,8 @@ async function play(id: string, tier?: string): Promise<void> {
     // For the probe: the open it measures starts here, at the play.
     window.dispatchEvent(new CustomEvent('daily-games:open', { detail: { game: id } }))
     shown = entry
+    // Embedded: its first state set and drawn before it comes into sight (`appear`).
+    if (embed) entry.instance.appear()
     entry.container.style.visibility = ''
     code?.runSharedTicker(true)
     code?.holdVideos(id, false)
@@ -188,6 +198,30 @@ async function play(id: string, tier?: string): Promise<void> {
     reach('playing')
     // What it draws with, for the inspector: webgl normally; canvas would mean no WebGL (slow).
     console.info(`[daily-games] ${id} on ${(entry.instance.app.renderer as { name?: string }).name ?? '?'}`)
+}
+
+/** Entries on their way out (`closeByPlayer`): a second close while one goes does nothing. */
+const leaving = new WeakSet<Entry>()
+
+/**
+ * The player closed the game (its close, or the end of its play). Embedded, the host is told it is
+ * `closing` and the game goes out in steps (`disappear`) while the host folds it back into the lobby
+ * tile, then it closes as before. Otherwise it closes at once.
+ */
+async function closeByPlayer(entry: Entry): Promise<void> {
+    if (!embed || games.get(entry.id) !== entry || shown !== entry) {
+        close(entry, true)
+        return
+    }
+    if (leaving.has(entry)) return
+    leaving.add(entry)
+    tellHost('closing')
+    try {
+        await entry.instance.disappear()
+    } catch (error) {
+        console.warn('[daily-games] the way out failed', error)
+    }
+    close(entry, true)
 }
 
 /**
