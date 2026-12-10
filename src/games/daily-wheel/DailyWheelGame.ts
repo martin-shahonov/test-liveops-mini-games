@@ -1,6 +1,6 @@
 import { DI, Game, sound, ViewAssets, type GameConfig } from '@betty-mini-games/test-liveops-sdk'
 import { startsMuted } from '../../shared/devParams'
-import { MORPH_ENTRANCE, Morph, appear, disappear, type Box } from '../../shared/embed'
+import { appear, disappear } from '../../shared/embed'
 
 import { boardAssets } from './assets'
 import { MockWheelBackend, type MockOptions, type WheelBackend } from './backend/mockBackend'
@@ -167,29 +167,21 @@ export class DailyWheelGame extends Game {
         )
     }
 
-    /** The embedded look's morph out of the lobby tile and back (`embed.ts`). */
-    protected _morph?: Morph
-
     /**
-     * The embedded look's way in: the game opens out of the lobby `tile` the player tapped (or a card
-     * in the middle without one), its pieces settling as it lands; `landed` then. Its first frame is
-     * set and drawn at once, so the frame shows the start of it as it comes into sight.
+     * The embedded look's way in (`embed.ts`): its first state set and drawn at once, so the frame
+     * shows the start of it as it comes into sight.
      */
-    appear(tile?: Box): Promise<void> {
+    appear(): void {
         const view = this._views[0] as BoardView | undefined
-        if (!view || view.destroyed) return Promise.resolve()
-        this._morph ??= new Morph(this.app, view)
-        appear(view.entrance(), MORPH_ENTRANCE)
-        const landed = this._morph.in(tile)
+        if (!view || view.destroyed) return
+        appear(view.entrance())
         this.app.render()
-        return landed
     }
 
-    /** The embedded look's way out: back into the lobby `tile`, while the app clears the lobby. */
-    disappear(tile?: Box): Promise<void> {
+    /** The embedded look's way out, while the app folds the game back into its tile. */
+    disappear(): Promise<void> {
         const view = this._views[0] as BoardView | undefined
         if (!view || view.destroyed) return Promise.resolve()
-        void disappear(view.entrance(), MORPH_ENTRANCE)
-        return this._morph ? this._morph.out(tile) : disappear(view.entrance())
+        return disappear(view.entrance())
     }
 }

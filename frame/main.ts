@@ -21,10 +21,8 @@
 // loads (the host's coin loader fills with it), `level:playing` each time a `play` has the game on
 // screen (again too, for a game already shown), `error:<text>` if a step failed, and `closed` when
 // the player closes the game.
-// Embedded (`?embed=1`): `play` may carry `from: { x, y, width, height }`, the lobby tile on the
-// screen (`{ "cmd": "from", "from" }` corrects it): the game opens out of it and folds back into it.
-// `landed` as it is in place, `closing` as the player closes it, while it goes back, then `closed`;
-// and `won:<amount>` as a win lands, for the app's coins to the balance.
+// Embedded (`?embed=1`): `closing` as the player closes it, while it goes out in steps, then
+// `closed`; and `won:<amount>` as a win lands, for the app's coins to the balance.
 // `haptic:<feel>` / `haptic:[...]`: a haptic for the app to play (src/shared/haptics.ts). `{ "game", "tier"? }` alone is `play`.
 // `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the panel's game.
 type Games = typeof import('./games')
@@ -34,11 +32,8 @@ type RNWindow = Window & { ReactNativeWebView?: { postMessage(data: string): voi
 const LEVELS = ['shell', 'code', 'engine', 'art', 'playing'] as const
 type Level = (typeof LEVELS)[number]
 type Wanted = { game: string; tier?: string }
-/** The lobby tile a game opens from and folds back into, on the screen (`play`'s `from`). */
-type Tile = { x: number; y: number; width: number; height: number }
 type Command = {
     cmd: 'code' | 'engine' | 'art' | 'play' | 'preload' | 'preload-next' | 'teardown'
-    from?: Tile
     game?: string
     tier?: string
     games?: Wanted[]
@@ -53,8 +48,6 @@ const keepArt = params.has('keepArt')
  * way (`closing`, then `closed` once it has) while the app folds it back into its lobby tile.
  */
 const embed = params.has('embed') && params.get('embed') !== '0'
-/** The tile the game being played opened from: `play`'s `from`, kept up to date by `{ cmd: 'from' }`. */
-let tile: Tile | undefined
 const inHost = Boolean((window as RNWindow).ReactNativeWebView) || window.parent !== window
 
 function tellHost(data: string): void {
@@ -195,9 +188,8 @@ async function play(id: string, tier?: string): Promise<void> {
     // For the probe: the open it measures starts here, at the play.
     window.dispatchEvent(new CustomEvent('daily-games:open', { detail: { game: id } }))
     shown = entry
-    // Embedded: it opens out of its lobby tile, its first frame drawn before it comes into sight;
-    // the host is told as it lands (its haptic).
-    if (embed) void entry.instance.appear(tile).then(() => tellHost('landed'))
+    // Embedded: its first state set and drawn before it comes into sight (`appear`).
+    if (embed) entry.instance.appear()
     entry.container.style.visibility = ''
     code?.runSharedTicker(true)
     code?.holdVideos(id, false)
@@ -225,7 +217,7 @@ async function closeByPlayer(entry: Entry): Promise<void> {
     leaving.add(entry)
     tellHost('closing')
     try {
-        await entry.instance.disappear(tile)
+        await entry.instance.disappear()
     } catch (error) {
         console.warn('[daily-games] the way out failed', error)
     }
@@ -352,15 +344,6 @@ function run(command: Command): void {
     })
 }
 
-function readTile(value: unknown): Tile | undefined {
-    if (!value || typeof value !== 'object') return undefined
-    const { x, y, width, height } = value as Record<string, unknown>
-    if ([x, y, width, height].every((n) => typeof n === 'number' && Number.isFinite(n)) && (width as number) > 0) {
-        return { x: x as number, y: y as number, width: width as number, height: height as number }
-    }
-    return undefined
-}
-
 function receive(data: unknown): void {
     let message = data
     if (typeof message === 'string') {
@@ -371,11 +354,7 @@ function receive(data: unknown): void {
         }
     }
     if (!message || typeof message !== 'object') return
-    const { cmd, game: id, tier, games: list, from } = message as Record<string, unknown>
-    // Where the game opens from: kept at once, not queued, so a `play` under way reads it.
-    const box = readTile(from)
-    if (cmd === 'play' || cmd === 'from') tile = box ?? (cmd === 'play' ? undefined : tile)
-    if (cmd === 'from') return
+    const { cmd, game: id, tier, games: list } = message as Record<string, unknown>
     const named = typeof id === 'string' ? id : undefined
     const tiered = typeof tier === 'string' ? tier : undefined
     if (cmd === 'preload' && Array.isArray(list)) {
