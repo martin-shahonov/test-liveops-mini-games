@@ -1,5 +1,5 @@
 import { DI, Game, ViewAssets, type GameConfig } from '@betty-mini-games/test-liveops-sdk'
-import { appear, disappear } from '../../shared/embed'
+import { Parallax, SCALED_ENTRANCE, appear, disappear } from '../../shared/embed'
 
 import { cardAssets } from './assets'
 import { MockScratcherBackend, type MockOptions, type ScratcherBackend } from './backend/mockBackend'
@@ -144,21 +144,38 @@ export class DailyScratcherGame extends Game {
         }
     }
 
+    /** The game's layers moving with the phone's tilt (embedded only). */
+    protected _parallax?: Parallax
+
     /**
-     * The embedded look's way in (`embed.ts`): its first state set and drawn at once, so the frame
-     * shows the start of it as it comes into sight.
+     * The embedded look's way in, while the app scales the whole game up from its lobby tile: every
+     * piece drawn at once (so the game is seen while still small), settling as it lands; set and drawn
+     * at once, so the frame shows the start of it as it comes into sight.
      */
     appear(): void {
         const view = this._views[0] as CardView | undefined
         if (!view || view.destroyed) return
-        appear(view.entrance())
+        appear(view.entrance(), SCALED_ENTRANCE)
+        this._parallax ??= new Parallax(view.parallaxLayers())
+        // The tilt eases in once the app's scale-up (0.6 s) has landed.
+        this._parallax.reset(0.65)
         this.app.render()
     }
 
-    /** The embedded look's way out, while the app folds the game back into its tile. */
+    /** The phone's tilt, in g (the app's gravity sensor): the layers move with it. */
+    tilt(x: number, y: number): void {
+        this._parallax?.tilt(x, y)
+    }
+
+    /** The embedded look's way out: the game stays drawn while the app scales it back into its tile. */
     disappear(): Promise<void> {
         const view = this._views[0] as CardView | undefined
         if (!view || view.destroyed) return Promise.resolve()
-        return disappear(view.entrance())
+        return disappear(view.entrance(), SCALED_ENTRANCE)
+    }
+
+    override destroy(): void {
+        this._parallax?.reset()
+        super.destroy()
     }
 }

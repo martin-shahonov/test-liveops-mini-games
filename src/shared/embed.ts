@@ -131,6 +131,23 @@ function restOf(item: PIXI.Container): { y: number; alpha: number } {
 const present = (items: readonly (PIXI.Container | undefined)[]) =>
     items.filter((item): item is PIXI.Container => !!item && !item.destroyed)
 
+/**
+ * The pieces while the app scales the whole game up from its tile: every piece drawn from the first
+ * frame (the player sees the game while it is still small). `rise` above 0 lets them settle `delay`
+ * seconds in; the top row alone fades in, `delay` seconds in.
+ */
+export type EntranceOptions = { fade?: boolean; delay?: number; rise?: number }
+
+/**
+ * The scale-up's: the game still inside while the app scales it (its own back ease is the only
+ * motion: pieces settling on top of it read as the animation starting over); the top row fades in
+ * once the scale-up has overshot and settled.
+ */
+export const SCALED_ENTRANCE: EntranceOptions = { fade: false, delay: 0.5, rise: 0 }
+
+/** How long the app takes to scale a closing game back into its tile, seconds: it stays drawn meanwhile. */
+export const SCALED_EXIT_SECONDS = 0.4
+
 /** How long the way in takes, seconds, to its last piece settled. */
 export const APPEAR_SECONDS = 0.62
 /** How long the way out takes, seconds. */
@@ -141,8 +158,34 @@ export const DISAPPEAR_SECONDS = 0.34
  * Motion everything only fades, together. Sets the first state at once, so a frame drawn right after
  * shows the start of it, not the game in place.
  */
-export function appear({ stage, groups, covered }: Entrance): void {
+export function appear({ stage, groups, covered }: Entrance, options: EntranceOptions = {}): void {
     const still = prefersReducedMotion()
+    if (options.fade === false) {
+        const later = options.delay ?? 0
+        const riseBy = options.rise ?? 1
+        for (const item of present(stage)) {
+            gsap.killTweensOf(item)
+            item.alpha = restOf(item).alpha
+        }
+        for (const group of groups) {
+            for (const item of present(group.items)) {
+                const rest = restOf(item)
+                gsap.killTweensOf(item)
+                item.y = rest.y
+                if (!group.rise) {
+                    // The top row: its buttons come once the game is in place.
+                    item.alpha = 0
+                    gsap.to(item, { alpha: rest.alpha, duration: 0.22, delay: still ? 0 : later + group.at, ease: 'power1.out' })
+                    continue
+                }
+                item.alpha = rest.alpha
+                if (still || !riseBy) continue
+                item.y = rest.y + group.rise * riseBy
+                gsap.to(item, { y: rest.y, duration: 0.5, delay: later + group.at, ease: 'back.out(2)' })
+            }
+        }
+        return
+    }
     if (covered) {
         const items = present(covered.items)
         for (const item of items) item.visible = false
@@ -171,8 +214,19 @@ export function appear({ stage, groups, covered }: Entrance): void {
 }
 
 /** The way out, the way in reversed and quicker: the pieces drop away, the stage fades last. */
-export function disappear({ stage, groups, covered }: Entrance): Promise<void> {
+export function disappear({ stage, groups, covered }: Entrance, options: EntranceOptions = {}): Promise<void> {
     const still = prefersReducedMotion()
+    if (options.fade === false) {
+        // The app scales the whole game back into its tile: it stays drawn till then; the top row goes first.
+        for (const group of groups) {
+            if (group.rise) continue
+            for (const item of present(group.items)) {
+                gsap.killTweensOf(item)
+                gsap.to(item, { alpha: 0, duration: 0.12, ease: 'power1.in' })
+            }
+        }
+        return new Promise((resolve) => setTimeout(resolve, SCALED_EXIT_SECONDS * 1000 * SLOW))
+    }
     if (covered) for (const item of present(covered.items)) item.visible = false
     const last = groups.length - 1
     groups.forEach((group, i) => {
@@ -189,4 +243,75 @@ export function disappear({ stage, groups, covered }: Entrance): Promise<void> {
         gsap.to(item, { alpha: 0, duration: 0.26, delay: still ? 0 : 0.08, ease: 'power1.in' })
     }
     return new Promise((resolve) => setTimeout(resolve, (still ? 0.22 : DISAPPEAR_SECONDS) * 1000 * SLOW))
+}
+
+/** A layer that moves with the phone's tilt: `depth` points of shift per g of tilt, + with it, - against it. */
+export type ParallaxLayer = { items: readonly (PIXI.Container | undefined)[]; depth: number }
+
+/** How quickly the layers follow the tilt (per frame at 60 Hz), and how slowly the rest pose re-centres. */
+const FOLLOW = 0.16
+const RECENTRE = 0.004
+/** The most tilt that counts, in g, either way. */
+const MAX_TILT = 0.45
+
+/**
+ * The game's layers moving with the phone's tilt (the app's gravity sensor, `tilt`): the backdrop the
+ * most, the floor less, the piece a little the other way, for depth. The tilt counts from how the
+ * phone was held when the game opened, re-centring slowly, so holding it at any angle rests it. The
+ * shift is put on each layer's pivot, which nothing else of the game moves. Nothing under Reduce Motion.
+ */
+export class Parallax {
+    protected _target = { x: 0, y: 0 }
+    protected _now = { x: 0, y: 0 }
+    protected _rest?: { x: number; y: number }
+    protected _running = false
+    /** How much of the tilt shows, 0 to 1: none while the game opens, then eased in (`reset`). */
+    protected _amount = { v: 1 }
+
+    constructor(protected _layers: readonly ParallaxLayer[]) {}
+
+    /** A reading of the phone's gravity, in g: `x` across the screen, `y` along it. */
+    tilt(x: number, y: number): void {
+        if (prefersReducedMotion()) return
+        if (!this._rest) this._rest = { x, y }
+        this._rest.x += (x - this._rest.x) * RECENTRE
+        this._rest.y += (y - this._rest.y) * RECENTRE
+        const clamp = (v: number) => Math.max(-MAX_TILT, Math.min(MAX_TILT, v))
+        this._target = { x: clamp(x - this._rest.x), y: clamp(y - this._rest.y) }
+        if (!this._running) {
+            this._running = true
+            PIXI.Ticker.shared.add(this.step, this)
+        }
+    }
+
+    protected step(ticker: PIXI.Ticker): void {
+        const k = 1 - Math.pow(1 - FOLLOW, ticker.deltaTime)
+        this._now.x += (this._target.x - this._now.x) * k
+        this._now.y += (this._target.y - this._now.y) * k
+        const amount = this._amount.v
+        for (const layer of this._layers) {
+            for (const item of present(layer.items)) {
+                item.pivot.set(-this._now.x * layer.depth * amount, -this._now.y * layer.depth * amount)
+            }
+        }
+    }
+
+    /**
+     * Still again, every layer back in place (a new open starts from how the phone is held then).
+     * With `easeInAfter`, the tilt shows only that many seconds on, eased in over half a second: the
+     * game does not drift while it is still scaling up from its tile (two motions at once).
+     */
+    reset(easeInAfter?: number): void {
+        gsap.killTweensOf(this._amount)
+        this._amount.v = easeInAfter === undefined ? 1 : 0
+        if (easeInAfter !== undefined) {
+            gsap.to(this._amount, { v: 1, duration: 0.5, delay: easeInAfter, ease: 'power1.inOut' })
+        }
+        PIXI.Ticker.shared.remove(this.step, this)
+        this._running = false
+        this._rest = undefined
+        this._target = { x: 0, y: 0 }
+        this._now = { x: 0, y: 0 }
+        for (const layer of this._layers) for (const item of present(layer.items)) item.pivot.set(0, 0)
+    }
 }

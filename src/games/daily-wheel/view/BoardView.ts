@@ -1,5 +1,5 @@
 import { PIXI, View, ViewConfig, type ViewAssets } from '@betty-mini-games/test-liveops-sdk'
-import { SoftEdges, embedded, type Entrance } from '../../../shared/embed'
+import { SoftEdges, embedded, type Entrance, type ParallaxLayer } from '../../../shared/embed'
 
 import type { WheelSkin } from '../skin/types'
 import type { WheelSector } from '../../../shared/ported/engine'
@@ -75,6 +75,15 @@ export class BoardView extends View<BoardConfig> {
                 { items: [this.topRow], at: 0.2, rise: 0 },
             ],
         }
+    }
+
+    /** The layers that move with the phone's tilt (`Parallax`): the backdrop most, the wheel against it. */
+    parallaxLayers(): ParallaxLayer[] {
+        return [
+            { items: [this.backdrop], depth: 70 },
+            { items: [this.floor, this.sides], depth: 38 },
+            { items: [this.win.under, this.disc, this.landingGlows, this.title, this.spin], depth: -18 },
+        ]
     }
 
     override destroy(options?: PIXI.DestroyOptions): void {

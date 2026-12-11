@@ -23,6 +23,7 @@
 // the player closes the game.
 // Embedded (`?embed=1`): `closing` as the player closes it, while it goes out in steps, then
 // `closed`; and `won:<amount>` as a win lands, for the app's coins to the balance.
+// `{ "cmd": "tilt", "x", "y" }`: the phone's gravity in g, the game's layers move with it.
 // `haptic:<feel>` / `haptic:[...]`: a haptic for the app to play (src/shared/haptics.ts). `{ "game", "tier"? }` alone is `play`.
 // `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the panel's game.
 type Games = typeof import('./games')
@@ -175,6 +176,20 @@ function discard(entry: Entry): void {
     setTimeout(() => container.remove(), 0)
 }
 
+/** Two animation frames: what was drawn before is on the screen. At most `atMostMs`, never stuck. */
+function painted(atMostMs = 400): Promise<void> {
+    return new Promise((resolve) => {
+        let done = false
+        const finish = () => {
+            if (done) return
+            done = true
+            resolve()
+        }
+        requestAnimationFrame(() => requestAnimationFrame(finish))
+        setTimeout(finish, atMostMs)
+    })
+}
+
 async function play(id: string, tier?: string): Promise<void> {
     const entry = await prepare(id, tier)
     // Already on screen (the host hid the frame while it waited, then asked again): still answered,
@@ -194,6 +209,12 @@ async function play(id: string, tier?: string): Promise<void> {
     code?.runSharedTicker(true)
     code?.holdVideos(id, false)
     await entry.instance.start()
+    // Embedded: `playing` only once the new game is on the screen. A WebView the app kept off-screen
+    // shows its last image (the game closed before) until it draws again, and the app fades the game
+    // in and scales it up on `playing`: told sooner, it would scale up that old image and swap to the
+    // new game mid-way, the open seeming to play twice. Animation frames tick only once the WebView is
+    // on screen again, so two of them mean the new game has been drawn and shown.
+    if (embed) await painted()
     mark(`game-on-screen:${id}`)
     reach('playing')
     // What it draws with, for the inspector: webgl normally; canvas would mean no WebGL (slow).
@@ -354,7 +375,12 @@ function receive(data: unknown): void {
         }
     }
     if (!message || typeof message !== 'object') return
-    const { cmd, game: id, tier, games: list } = message as Record<string, unknown>
+    const { cmd, game: id, tier, games: list, x, y } = message as Record<string, unknown>
+    // The phone's tilt (the app's gravity sensor, ~30 a second): straight to the game on screen, never queued.
+    if (cmd === 'tilt') {
+        if (embed && shown && typeof x === 'number' && typeof y === 'number') shown.instance.tilt(x, y)
+        return
+    }
     const named = typeof id === 'string' ? id : undefined
     const tiered = typeof tier === 'string' ? tier : undefined
     if (cmd === 'preload' && Array.isArray(list)) {

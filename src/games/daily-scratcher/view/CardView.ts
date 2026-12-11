@@ -1,5 +1,5 @@
 import { PIXI, View, ViewConfig, type ViewAssets } from '@betty-mini-games/test-liveops-sdk'
-import { SoftEdges, embedded, type Entrance } from '../../../shared/embed'
+import { SoftEdges, embedded, type Entrance, type ParallaxLayer } from '../../../shared/embed'
 
 import type { ScratcherSkin } from '../ported/skins'
 import type { ScratcherCard } from '../ported/rules'
@@ -107,6 +107,15 @@ export class CardView extends View<CardConfig> {
         PIXI.Ticker.shared.remove(this.pulseStep, this)
         this._soft?.destroy()
         super.destroy(options)
+    }
+
+    /**
+     * The layers that move with the phone's tilt (`Parallax`): the backdrop and its glow only. The card
+     * stays put: its animations (the logo's idle sequence) are laid over its face by position, and
+     * the card moving under them would put them out of register.
+     */
+    parallaxLayers(): ParallaxLayer[] {
+        return [{ items: [this.backdrop, this.backGlow], depth: 70 }]
     }
 
     /** The embedded look's soft edges (`embed.ts`), under the card. */
