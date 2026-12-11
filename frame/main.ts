@@ -24,6 +24,8 @@
 // Embedded (`?embed=1`): `closing` as the player closes it, while it goes out in steps, then
 // `closed`; and `won:<amount>` as a win lands, for the app's coins to the balance.
 // `{ "cmd": "tilt", "x", "y" }`: the phone's gravity in g, the game's layers move with it.
+// `play` may carry `fade` (ms): the game fades in over it as the app scales it up (the frame's fade:
+// Android ignores a view's opacity over a WebView), and fades out at the end of a close.
 // `haptic:<feel>` / `haptic:[...]`: a haptic for the app to play (src/shared/haptics.ts). `{ "game", "tier"? }` alone is `play`.
 // `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the panel's game.
 type Games = typeof import('./games')
@@ -49,6 +51,29 @@ const keepArt = params.has('keepArt')
  * way (`closing`, then `closed` once it has) while the app folds it back into its lobby tile.
  */
 const embed = params.has('embed') && params.get('embed') !== '0'
+/**
+ * Embedded: how long the game fades in as the app scales it up from its tile, ms (`play`'s `fade`).
+ * The fade is the frame's own, on the game's element in the page: Android does not apply a view's
+ * opacity to the WebView inside it, so the app's own fade never showed there.
+ */
+let fadeInMs = 0
+/** Embedded: the fade out at the end of the app's fold back into the tile (its `LEAVE_MS`, 380). */
+const FADE_OUT = { delay: 210, duration: 170 }
+
+/** The game's element faded to `to`; settled to it once done, so nothing is left animating. */
+function fade(element: HTMLElement, from: number, to: number, duration: number, delay = 0): void {
+    element.getAnimations().forEach((animation) => animation.cancel())
+    element.style.opacity = String(from)
+    if (duration <= 0 || !element.animate) {
+        element.style.opacity = String(to)
+        return
+    }
+    const animation = element.animate([{ opacity: from }, { opacity: to }], { duration, delay, easing: 'linear', fill: 'forwards' })
+    animation.onfinish = () => {
+        element.style.opacity = String(to)
+        animation.cancel()
+    }
+}
 const inHost = Boolean((window as RNWindow).ReactNativeWebView) || window.parent !== window
 
 function tellHost(data: string): void {
@@ -203,8 +228,11 @@ async function play(id: string, tier?: string): Promise<void> {
     // For the probe: the open it measures starts here, at the play.
     window.dispatchEvent(new CustomEvent('daily-games:open', { detail: { game: id } }))
     shown = entry
-    // Embedded: its first state set and drawn before it comes into sight (`appear`).
+    // Embedded: its first state set and drawn before it comes into sight (`appear`); transparent
+    // until it is on the screen, then faded in with the app's scale up (below).
     if (embed) entry.instance.appear()
+    // (An app that sends no `fade`: shown as it is, even after a close faded it out.)
+    if (embed) fade(entry.container, fadeInMs > 0 ? 0 : 1, fadeInMs > 0 ? 0 : 1, 0)
     entry.container.style.visibility = ''
     code?.runSharedTicker(true)
     code?.holdVideos(id, false)
@@ -216,6 +244,8 @@ async function play(id: string, tier?: string): Promise<void> {
     // on screen again, so two of them mean the new game has been drawn and shown.
     if (embed) await painted()
     mark(`game-on-screen:${id}`)
+    // The app starts its scale up on `playing`: the fade in starts with it.
+    if (embed && fadeInMs > 0) fade(entry.container, 0, 1, fadeInMs)
     reach('playing')
     // What it draws with, for the inspector: webgl normally; canvas would mean no WebGL (slow).
     console.info(`[daily-games] ${id} on ${(entry.instance.app.renderer as { name?: string }).name ?? '?'}`)
@@ -237,6 +267,8 @@ async function closeByPlayer(entry: Entry): Promise<void> {
     if (leaving.has(entry)) return
     leaving.add(entry)
     tellHost('closing')
+    // Gone into its tile: the last part of the fold back fades it out.
+    fade(entry.container, 1, 0, FADE_OUT.duration, FADE_OUT.delay)
     try {
         await entry.instance.disappear()
     } catch (error) {
@@ -375,7 +407,9 @@ function receive(data: unknown): void {
         }
     }
     if (!message || typeof message !== 'object') return
-    const { cmd, game: id, tier, games: list, x, y } = message as Record<string, unknown>
+    const { cmd, game: id, tier, games: list, x, y, fade: fadeMs } = message as Record<string, unknown>
+    // The fade in of the game this `play` opens: read at once, before the play is run.
+    if (cmd === 'play') fadeInMs = typeof fadeMs === 'number' && Number.isFinite(fadeMs) ? Math.max(0, fadeMs) : 0
     // The phone's tilt (the app's gravity sensor, ~30 a second): straight to the game on screen, never queued.
     if (cmd === 'tilt') {
         if (embed && shown && typeof x === 'number' && typeof y === 'number') shown.instance.tilt(x, y)
