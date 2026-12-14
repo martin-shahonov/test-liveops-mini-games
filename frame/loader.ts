@@ -8,8 +8,13 @@
 // held until the game is on the screen, then it fades out over the game.
 import './betty-loader.js'
 
-/** It comes in over this long (its first frame is already dark, opaque). */
-const FADE_IN_MS = 200
+/**
+ * It comes in over this long, quickly at first and settling softly, from a little larger (its first
+ * frame is already dark and opaque: without it, it would cut in over the lobby).
+ */
+const FADE_IN_MS = 420
+const FADE_IN_EASING = 'cubic-bezier(0.33, 1, 0.68, 1)'
+const FADE_IN_FROM_SCALE = 1.05
 /** It fades out over the game at the end of its ending. */
 const CROSSFADE_MS = 450
 /** The game starts this long before the crossfade, so it is drawn by then. */
@@ -27,6 +32,14 @@ export type Loader = {
 
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, Math.max(0, ms)))
 
+function fadeIn(wrap: HTMLElement, canvas: HTMLCanvasElement): void {
+    wrap.style.opacity = '1'
+    if (!wrap.animate) return
+    const timing = { duration: FADE_IN_MS, easing: FADE_IN_EASING }
+    wrap.animate([{ opacity: 0 }, { opacity: 1 }], timing)
+    canvas.animate([{ transform: `scale(${FADE_IN_FROM_SCALE})` }, { transform: 'scale(1)' }], timing)
+}
+
 function fadeTo(element: HTMLElement, to: number, duration: number): Promise<void> {
     const from = Number(getComputedStyle(element).opacity)
     element.style.opacity = String(to)
@@ -39,7 +52,11 @@ function fadeTo(element: HTMLElement, to: number, duration: number): Promise<voi
         )
 }
 
-export function showLoader(): Loader {
+/**
+ * The loader over the page. `seen`: resolves once the host shows the frame (the app answers `covered`);
+ * it fades in from then, its animation starting with it, so neither its fade nor its intro plays unseen.
+ */
+export function showLoader(seen: Promise<void> = Promise.resolve()): Loader {
     const { config, renderer } = globalThis.BettyLoader
     const wrap = document.createElement('div')
     // Over the game, and it takes the touches until it has gone.
@@ -73,7 +90,8 @@ export function showLoader(): Loader {
         wrap.remove()
         throw error
     }
-    const begin = performance.now()
+    /** Its start: when it fades in (its clock waits at 0 until then). */
+    let begin = Infinity
     /** When its ending starts, s from its start: never, until `finish`. */
     let exit = Infinity
     /** The latest moment drawn: its last frame before it would end, once its ending is under way. */
@@ -87,7 +105,14 @@ export function showLoader(): Loader {
     }
     draw(0, exit)
     frame = requestAnimationFrame(tick)
-    void fadeTo(wrap, 1, FADE_IN_MS)
+    // In once it can be seen, and only after its first frame is on the page (no jank eats the fade).
+    const started = seen
+        .then(() => new Promise<number>((done) => requestAnimationFrame(done)))
+        .then(() => {
+            if (gone) return
+            begin = performance.now()
+            fadeIn(wrap, canvas)
+        })
 
     const remove = () => {
         if (gone) return
@@ -100,6 +125,7 @@ export function showLoader(): Loader {
 
     return {
         async finish(reveal) {
+            await started
             if (gone) return reveal()
             const elapsed = (performance.now() - begin) / 1000
             // As its own `ready()`: the ending starts now, but never before its intro and one orbit.

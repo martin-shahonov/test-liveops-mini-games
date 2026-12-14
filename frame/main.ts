@@ -28,7 +28,9 @@
 // Android ignores a view's opacity over a WebView), and fades out at the end of a close.
 // `loader`: a played game was not ready LOADER_AFTER_MS after its `play`, so the frame shows the Betty
 // loader (loader.ts) until it is, then crossfades into the game: the app shows the frame in place at
-// once (its own loader down, no scale up from the tile). `?loader=0`: no loader (for measurements).
+// once (its own loader down, no scale up from the tile), then answers `{ "cmd": "covered" }`: the loader
+// fades in from then (at most COVER_WAIT_MS later without it), so its fade in is not half gone unseen. DEMO: shown on every `play`, a preloaded game
+// too (`?loader=late`: only for a late game; `?loader=0`: never, for measurements).
 // `haptic:<feel>` / `haptic:[...]`: a haptic for the app to play (src/shared/haptics.ts). `{ "game", "tier"? }` alone is `play`.
 // `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the panel's game.
 type Games = typeof import('./games')
@@ -57,8 +59,14 @@ const keepArt = params.has('keepArt')
 const embed = params.has('embed') && params.get('embed') !== '0'
 /** The Betty loader's code, fetched with the page (it is drawn only for a game that runs late). */
 const loaderCode = params.get('loader') !== '0' ? import('./loader') : undefined
+/** DEMO: the loader on every `play`, even for a game ready at once (`?loader=late`: only when late). */
+const loaderAlways = params.get('loader') !== 'late'
 /** A played game not ready this long after its `play`: the loader comes up until it is. */
 const LOADER_AFTER_MS = 250
+/** The longest the loader waits for the host's `covered` before it fades in anyway. */
+const COVER_WAIT_MS = 200
+/** The host showed the frame for the loader (`covered`): the loader waiting for it fades in. */
+let covered: (() => void) | undefined
 /**
  * Embedded: how long the game fades in as the app scales it up from its tile, ms (`play`'s `fade`).
  * The fade is the frame's own, on the game's element in the page: Android does not apply a view's
@@ -232,34 +240,56 @@ function armLoader(): void {
     if (!loaderCode || opening) return
     const state: Opening = {}
     state.timer = setTimeout(() => {
-        state.loader = loaderCode
-            .then((module) => {
-                if (opening !== state) return undefined
-                const loader = module.showLoader()
-                mark('loader-up')
-                tellHost('loader')
-                return loader
-            })
-            .catch((error: unknown) => {
-                console.warn('[daily-games] the loader could not show', error)
-                return undefined
-            })
+        state.loader = showLoaderNow(() => opening === state)
     }, LOADER_AFTER_MS)
     opening = state
 }
 
-/** The played game is ready (or failed): the loader shown for it, if one is, and no more timer. */
-async function takeLoader(): Promise<Loader | undefined> {
+/** The loader up now, and the host told (`loader`); none if `still()` says the play no longer waits. */
+function showLoaderNow(still: () => boolean = () => true): Promise<Loader | undefined> {
+    if (!loaderCode) return Promise.resolve(undefined)
+    return loaderCode
+        .then((module) => {
+            if (!still()) return undefined
+            // In a host, seen only once the host has shown the frame (`covered`); on its own, at once.
+            const seen = inHost
+                ? new Promise<void>((done) => {
+                      const go = () => {
+                          covered = undefined
+                          done()
+                      }
+                      covered = go
+                      setTimeout(go, COVER_WAIT_MS)
+                  })
+                : undefined
+            const loader = module.showLoader(seen)
+            mark('loader-up')
+            tellHost('loader')
+            return loader
+        })
+        .catch((error: unknown) => {
+            console.warn('[daily-games] the loader could not show', error)
+            return undefined
+        })
+}
+
+/**
+ * The played game is ready (or failed): the loader shown for it, if one is, and no more timer.
+ * `demo`: with `loaderAlways`, a game ready at once gets the loader too (its intro, one orbit, its ending).
+ */
+async function takeLoader(demo = false): Promise<Loader | undefined> {
     const state = opening
     opening = undefined
-    if (!state) return undefined
-    clearTimeout(state.timer)
-    return state.loader
+    if (state) clearTimeout(state.timer)
+    const late = state?.loader ? await state.loader : undefined
+    if (late || !demo || !loaderAlways) return late
+    return showLoaderNow()
 }
 
 async function play(id: string, tier?: string): Promise<void> {
     const entry = await prepare(id, tier)
-    const loader = await takeLoader()
+    // (Not for a game already on screen: nothing opens.)
+    const loader = await takeLoader(shown !== entry)
     // Already on screen (the host hid the frame while it waited, then asked again): still answered,
     // so the host's loader knows the game is there.
     if (shown === entry) {
@@ -472,6 +502,11 @@ function receive(data: unknown): void {
     const { cmd, game: id, tier, games: list, x, y, fade: fadeMs } = message as Record<string, unknown>
     // The fade in of the game this `play` opens: read at once, before the play is run.
     if (cmd === 'play') fadeInMs = typeof fadeMs === 'number' && Number.isFinite(fadeMs) ? Math.max(0, fadeMs) : 0
+    // The host shows the frame for the loader: it fades in now. Never queued.
+    if (cmd === 'covered') {
+        covered?.()
+        return
+    }
     // The phone's tilt (the app's gravity sensor, ~30 a second): straight to the game on screen, never queued.
     if (cmd === 'tilt') {
         if (embed && shown && typeof x === 'number' && typeof y === 'number') shown.instance.tilt(x, y)
