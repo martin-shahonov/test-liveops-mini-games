@@ -3,7 +3,7 @@
 'use strict';
 const {sin,cos,PI,pow,min,max,abs}=Math,T=2*PI;
 const clamp=x=>max(0,min(1,x)), smooth=(a,b,t)=>{let x=clamp((t-a)/(b-a));return x*x*(3-2*x)};
-const config={"fadeStart":0.16,"crest":0.61,"curvature":0.425,"cap":0.65,"morphAt":0.42,"morphTime":0.45,"release":0.56,"shrink":0.141,"starDust":460,"transfer":0.94,"finish":"Metal","starOn":"On","share":0.57,"swirl":2.4,"spin0":0.61,"spin1":1.19,"ramp":0.35,"rampTime":0.78,"gatherTime":0.76,"formSpread":0.15,"contrast":0.7,"flicker":0.63,"life":0.4,"ignition":0.35,"interior":0.3,"jitter":9.4,"densityAt":0.2833333333333333,"densityMax":0.88,"entry":"Copper","count":2350,"launch":0.15,"stagger":0.62,"grouping":0.69,"waveAngle":58,"curl":2.04,"pull":7,"coast":7,"settle":1,"intro":0.65,"idle":1,"reveal":1.16,"flash":1,"star":0.854,"bloom":1,"range":1,"flare":1,"core":1,"tint":"#fff5d8","aspect":1,"rotation":0,"pulse":0.3,"beats":1,"rise":0.22,"pop":0.12,"start":0,"travel":202.4,"tail":1,"size":1,"power":1.49,"radius":149.6,"turns":-1,"spread":24,"warp":1,"halo":1.12,"gather":0.1,"flying":650,"throw":1,"length":1,"weight":1,"spark":0.76,"shatter":86,"logo":0.825,"zoom":0,"form":0.325,"delay":0.325,"fillTime":0.13,"fire":1.29,"outline":0.12,"stroke":1.25,"edge":"#ffae79","dark":"#965338","copper":"#c37c55","shine":"#ffdaac","reflection":1,"roughness":0.48,"lip":1,"ambient":1,"grain":0.85,"angle":29,"band":133,"sweep":0.396,"duration":0.22,"bevel":1,"glint":1,"rim":0.23,"rimStart":0.61,"light":0.28,"scale":1,"x":0,"y":0,"bg":"#020101","seed":7,"warm":"#ff9148","trail":"#ff984b","hotspot":"#ffe1a3","metalExtra":0.14,"minOrbit":0.55};
+const config={"fadeStart":0.16,"crest":0.3,"curvature":0.425,"cap":0.65,"morphAt":0.42,"morphTime":0.45,"release":0.56,"shrink":0.141,"starDust":460,"transfer":0.94,"finish":"Metal","starOn":"On","share":0.57,"swirl":2.4,"spin0":0.61,"spin1":1.19,"ramp":0.35,"rampTime":0.78,"gatherTime":0.76,"formSpread":0.15,"contrast":0.7,"flicker":0.63,"life":0.4,"ignition":0.35,"interior":0.3,"jitter":9.4,"densityAt":0.2833333333333333,"densityMax":0.88,"entry":"Copper","count":2350,"launch":0.15,"stagger":0.62,"grouping":0.69,"waveAngle":58,"curl":2.04,"pull":7,"coast":7,"settle":1,"intro":0.6,"idle":1,"reveal":1.32,"flash":0.9,"star":0.854,"bloom":1,"range":1,"flare":1,"core":1,"tint":"#fff5d8","aspect":1,"rotation":0,"pulse":0.3,"beats":1,"rise":0.22,"pop":0.12,"start":0,"travel":202.4,"tail":1,"size":1,"power":1.49,"radius":149.6,"turns":-1,"spread":24,"warp":1,"halo":1.12,"gather":0.1,"flying":650,"throw":1,"length":1,"weight":1,"spark":0.76,"shatter":86,"logo":0.825,"zoom":0,"form":0.325,"delay":0.325,"fillTime":0.13,"fire":1.29,"outline":0.12,"stroke":1.25,"edge":"#ffae79","dark":"#965338","copper":"#c37c55","shine":"#ffdaac","reflection":1,"roughness":0.48,"lip":1,"ambient":1,"grain":0.85,"angle":29,"band":133,"sweep":0.396,"duration":0.22,"bevel":1,"glint":1,"rim":0.57,"rimStart":0.61,"light":0.75,"scale":1,"x":0,"y":0,"bg":"#020101","seed":7,"warm":"#ff9148","trail":"#ff984b","hotspot":"#ffe1a3","metalExtra":0.14,"minOrbit":0.54};
 function renderer(canvas,P=config,make=()=>document.createElement('canvas')){
  const g=canvas.getContext('2d');
  let seed=P.seed;
@@ -149,6 +149,25 @@ function renderer(canvas,P=config,make=()=>document.createElement('canvas')){
   g.save();g.translate(x,y);g.rotate(angle);g.globalAlpha=clamp(k);
   g.drawImage(stroke,-1.06*len,-9.23*w,1.28*len,18.46*w);g.restore()
  }
+ // Sample the original B alpha independently of the orbit random stream.
+ const embers=[];
+ function insideB(x,y){
+  const u=Math.floor(x/.65+114.5),v=Math.floor(y/.65+150.5);
+  return u>=0&&u<253&&v>=0&&v<320&&pixels.data[(v*253+u)*4+3]>205
+ }
+ function ember(i){
+  if(embers[i])return embers[i];
+  let seed=Math.imul(i+1,2654435761)>>>0;
+  seed=Math.imul(seed^(seed>>>16),0x7feb352d);seed=Math.imul(seed^(seed>>>15),0x846ca68b);seed^=seed>>>16;
+  const next=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+  for(let n=0;n<48;n++){
+   const x=-74+next()*164,y=-97+next()*206,dx=(next()-.5)*17,dy=-5-next()*13;
+   if(insideB(x,y)&&insideB(x+dx*.5,y+dy*.5)&&insideB(x+dx,y+dy)&&
+      insideB(x-2,y)&&insideB(x+2,y)&&insideB(x,y-2)&&insideB(x,y+2))
+    return embers[i]=[x,y,dx,dy]
+  }
+  return embers[i]=[-52,31,3,-10]
+ }
  function copper(t,o,cycle,exit,zoom){
   const n=P.count,main=Math.round(n*P.share),end=o>0?((exit-P.intro)/P.idle)%1:cycle;
   const speed=-P.turns,phase=T*speed*end,collapse=max(0,o/P.form);
@@ -249,16 +268,12 @@ function renderer(canvas,P=config,make=()=>document.createElement('canvas')){
     const pos=(index+shift+edge.length)%edge.length,j=Math.floor(pos),frac=pos-j;
     const A=edge[j],B=edge[(j+1)%edge.length];
     let X=A[0]+frac*(B[0]-A[0]),Y=A[1]+frac*(B[1]-A[1]);
-    if(!inset&&q<P.interior){
-     const left=tx<0?-56:0;
-     X=left+(X-left)*z;
-     if(Math.abs(ty)<16)Y+=(ty<0?-1:1)*20
-    }
-    if(!inset&&q<P.interior){
-     const ix=Math.floor(((tx<0?-56:0)*(1-z)+tx*z)/.65+114.5),iy=Math.floor((ty+(Math.abs(ty)<16?(ty<0?-20:20):0))/.65+150.5);
-     if(ix<0||ix>=253||iy<0||iy>=320||pixels.data[4*(iy*253+ix)+3]<128){
-      X=A[0]+frac*(B[0]-A[0]);Y=A[1]+frac*(B[1]-A[1])
-     }
+    const free=!inset&&q<P.interior;
+    if(free){
+     const [sx,sy,dx,dy]=ember(i);
+     const drift=clamp((o-P.form+.048)/(.135+.048*p));
+     X=sx+dx*drift+1.35*sin(PI*drift)*cos(a);
+     Y=sy+dy*drift;
     }
     const jitter=(inset?.14:1)*P.jitter*(.14+v**3)*.405*(.035+1.4*drag);
     X=X*zoom+jitter*cos(a+o*3);Y=Y*zoom+jitter*sin(a+o*3);
@@ -274,6 +289,10 @@ function renderer(canvas,P=config,make=()=>document.createElement('canvas')){
     
     const fade=solid?1-smooth(P.form+.012*z,P.form+tail*(.68+.32*p)+.04*z,o):1;
     k=(k*decay+glow*f+P.spark*.083*bend)*fade;
+    if(free){
+     const dim=1-smooth(P.form-.026+.024*v,P.form+.047+.061*p,o);
+     k*=1-f+f*dim*(.77+.23*sin(a+o*45));
+    }
     const velocity=bend;
     len=len*decay+velocity*P.pull+f*(.95+.85*drag);
     w=w*decay+f*(.28+z*.44)
@@ -356,7 +375,13 @@ function renderer(canvas,P=config,make=()=>document.createElement('canvas')){
     glow(hot,0,0,43*size,6*size,.68*b);
     glow(speck,0,0,28*size,1.8*size,.93*b);g.restore()
    }
-   pin(9+shift*23,-97.65,0,1.1,1);
+   // Keep the diffuse halo, but contain the narrow top reflection inside the curved lip.
+   const topX=9+shift*23;
+   glow(haze,topX,-97.65,63*1.1,26*1.1,.52*P.glint*fill);
+   g.save();g.clip(logo);
+   glow(hot,topX,-97.65,43*1.1,6*1.1,.68*P.glint*fill);
+   glow(speck,topX,-97.65,28*1.1,1.8*1.1,.93*P.glint*fill);
+   g.restore();
    pin(-35+shift*20,109.5,0,1,.95);
    pin(-rx*.72,0,0,.44,.47);
    const side=edge.filter(([x,y])=>x>77&&y>20&&y<95);
