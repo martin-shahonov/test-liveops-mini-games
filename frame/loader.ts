@@ -1,0 +1,119 @@
+// The Betty loader (betty-loader.js: sparks orbiting a star, then the B monogram) over the frame while
+// a played game is still loading. It loops for as long as the game takes: once past its intro, its
+// ring repeats exactly every `idle` s, and its ending starts from wherever the ring is, seamlessly.
+// Then the game starts under it, and the loader crossfades into the game.
+//
+// Driven here with its `renderer` rather than its own `start()`: its `start()` removes it at the very
+// end of its ending, in one frame, whether the game is drawn under it or not. Here its last frame is
+// held until the game is on the screen, then it fades out over the game.
+import './betty-loader.js'
+
+/** It comes in over this long (its first frame is already dark, opaque). */
+const FADE_IN_MS = 200
+/** It fades out over the game at the end of its ending. */
+const CROSSFADE_MS = 450
+/** The game starts this long before the crossfade, so it is drawn by then. */
+const START_LEAD_MS = 250
+
+export type Loader = {
+    /**
+     * The game is ready: the loader plays its ending, `reveal` starts the game under it (resolving once
+     * it is on the screen), then the loader fades out over it and goes.
+     */
+    finish(reveal: () => Promise<void>): Promise<void>
+    /** Gone at once (the play failed, or the game was already on screen). */
+    cancel(): void
+}
+
+const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, Math.max(0, ms)))
+
+function fadeTo(element: HTMLElement, to: number, duration: number): Promise<void> {
+    const from = Number(getComputedStyle(element).opacity)
+    element.style.opacity = String(to)
+    if (!element.animate) return Promise.resolve()
+    return element
+        .animate([{ opacity: from }, { opacity: to }], { duration, easing: 'ease-out' })
+        .finished.then(
+            () => undefined,
+            () => undefined,
+        )
+}
+
+export function showLoader(): Loader {
+    const { config, renderer } = globalThis.BettyLoader
+    const wrap = document.createElement('div')
+    // Over the game, and it takes the touches until it has gone.
+    wrap.style.cssText = 'position:fixed;inset:0;z-index:1000;opacity:0'
+    const canvas = document.createElement('canvas')
+    canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block'
+    canvas.setAttribute('role', 'status')
+    canvas.setAttribute('aria-label', 'Loading game')
+    wrap.appendChild(canvas)
+    document.body.appendChild(wrap)
+
+    // As its own `start()`: the screen's pixels, at most 1080 on the short side and 1800 on the long one.
+    const resize = () => {
+        const w = canvas.clientWidth || 1
+        const h = canvas.clientHeight || 1
+        const d = Math.min(devicePixelRatio || 1, 1080 / Math.min(w, h), 1800 / Math.max(w, h))
+        const width = Math.round(w * d)
+        const height = Math.round(h * d)
+        if (canvas.width !== width) canvas.width = width
+        if (canvas.height !== height) canvas.height = height
+    }
+    resize()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : undefined
+    observer?.observe(wrap)
+
+    let draw: BettyLoaderDraw
+    try {
+        draw = renderer(canvas)
+    } catch (error) {
+        observer?.disconnect()
+        wrap.remove()
+        throw error
+    }
+    const begin = performance.now()
+    /** When its ending starts, s from its start: never, until `finish`. */
+    let exit = Infinity
+    /** The latest moment drawn: its last frame before it would end, once its ending is under way. */
+    let hold = Infinity
+    let frame = 0
+    let gone = false
+    const tick = (now: number) => {
+        if (gone) return
+        draw(Math.min(Math.max(0, (now - begin) / 1000), hold), exit)
+        frame = requestAnimationFrame(tick)
+    }
+    draw(0, exit)
+    frame = requestAnimationFrame(tick)
+    void fadeTo(wrap, 1, FADE_IN_MS)
+
+    const remove = () => {
+        if (gone) return
+        gone = true
+        cancelAnimationFrame(frame)
+        observer?.disconnect()
+        wrap.remove()
+        canvas.width = canvas.height = 1
+    }
+
+    return {
+        async finish(reveal) {
+            if (gone) return reveal()
+            const elapsed = (performance.now() - begin) / 1000
+            // As its own `ready()`: the ending starts now, but never before its intro and one orbit.
+            exit = Math.max(config.intro + config.minOrbit, elapsed)
+            const end = exit + config.reveal + config.metalExtra + config.flash
+            hold = end - 1 / 120
+            const at = (seconds: number) => begin + seconds * 1000 - performance.now()
+            await wait(at(end) - CROSSFADE_MS - START_LEAD_MS)
+            await reveal()
+            // Late game: the loader waited on its last frame; it fades out as soon as the game is there.
+            await wait(at(end) - CROSSFADE_MS)
+            await fadeTo(wrap, 0, CROSSFADE_MS)
+            remove()
+        },
+        cancel: remove,
+    }
+}

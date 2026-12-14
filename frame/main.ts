@@ -26,11 +26,15 @@
 // `{ "cmd": "tilt", "x", "y" }`: the phone's gravity in g, the game's layers move with it.
 // `play` may carry `fade` (ms): the game fades in over it as the app scales it up (the frame's fade:
 // Android ignores a view's opacity over a WebView), and fades out at the end of a close.
+// `loader`: a played game was not ready LOADER_AFTER_MS after its `play`, so the frame shows the Betty
+// loader (loader.ts) until it is, then crossfades into the game: the app shows the frame in place at
+// once (its own loader down, no scale up from the tile). `?loader=0`: no loader (for measurements).
 // `haptic:<feel>` / `haptic:[...]`: a haptic for the app to play (src/shared/haptics.ts). `{ "game", "tier"? }` alone is `play`.
 // `?stage=code|engine` climbs that far as the page loads. `?game=`, `?tier=`: the panel's game.
 type Games = typeof import('./games')
 type Game = InstanceType<Games['DailyWheelGame']> | InstanceType<Games['DailyScratcherGame']>
 type RNWindow = Window & { ReactNativeWebView?: { postMessage(data: string): void } }
+type Loader = import('./loader').Loader
 
 const LEVELS = ['shell', 'code', 'engine', 'art', 'playing'] as const
 type Level = (typeof LEVELS)[number]
@@ -51,6 +55,10 @@ const keepArt = params.has('keepArt')
  * way (`closing`, then `closed` once it has) while the app folds it back into its lobby tile.
  */
 const embed = params.has('embed') && params.get('embed') !== '0'
+/** The Betty loader's code, fetched with the page (it is drawn only for a game that runs late). */
+const loaderCode = params.get('loader') !== '0' ? import('./loader') : undefined
+/** A played game not ready this long after its `play`: the loader comes up until it is. */
+const LOADER_AFTER_MS = 250
 /**
  * Embedded: how long the game fades in as the app scales it up from its tile, ms (`play`'s `fade`).
  * The fade is the frame's own, on the game's element in the page: Android does not apply a view's
@@ -215,16 +223,63 @@ function painted(atMostMs = 400): Promise<void> {
     })
 }
 
+/** The `play` waiting for its game: the loader's timer, and the loader once it is up. */
+type Opening = { timer?: ReturnType<typeof setTimeout>; loader?: Promise<Loader | undefined> }
+let opening: Opening | undefined
+
+/** A `play` came in: if its game is not on screen LOADER_AFTER_MS later, the loader comes up. */
+function armLoader(): void {
+    if (!loaderCode || opening) return
+    const state: Opening = {}
+    state.timer = setTimeout(() => {
+        state.loader = loaderCode
+            .then((module) => {
+                if (opening !== state) return undefined
+                const loader = module.showLoader()
+                mark('loader-up')
+                tellHost('loader')
+                return loader
+            })
+            .catch((error: unknown) => {
+                console.warn('[daily-games] the loader could not show', error)
+                return undefined
+            })
+    }, LOADER_AFTER_MS)
+    opening = state
+}
+
+/** The played game is ready (or failed): the loader shown for it, if one is, and no more timer. */
+async function takeLoader(): Promise<Loader | undefined> {
+    const state = opening
+    opening = undefined
+    if (!state) return undefined
+    clearTimeout(state.timer)
+    return state.loader
+}
+
 async function play(id: string, tier?: string): Promise<void> {
     const entry = await prepare(id, tier)
+    const loader = await takeLoader()
     // Already on screen (the host hid the frame while it waited, then asked again): still answered,
     // so the host's loader knows the game is there.
     if (shown === entry) {
+        loader?.cancel()
         reach('playing')
         return
     }
     // Another game on screen: it goes first (made again out of sight, if preloaded).
     if (shown) close(shown, false)
+    // Late (the loader is up): the loader's ending plays, the game starts under it, then the loader
+    // fades out over it. The app shows the frame in place: no fade in of the game's own.
+    if (loader) await loader.finish(() => show(entry, id, 0, true))
+    else await show(entry, id, fadeInMs)
+}
+
+/**
+ * The game into sight and started; `playing` once it is on the screen. `fadeMs`: its fade in;
+ * `underLoader`: started under the loader, which fades out over it once it is drawn.
+ */
+async function show(entry: Entry, id: string, fadeMs: number, underLoader = false): Promise<void> {
     // For the probe: the open it measures starts here, at the play.
     window.dispatchEvent(new CustomEvent('daily-games:open', { detail: { game: id } }))
     shown = entry
@@ -232,7 +287,7 @@ async function play(id: string, tier?: string): Promise<void> {
     // until it is on the screen, then faded in with the app's scale up (below).
     if (embed) entry.instance.appear()
     // (An app that sends no `fade`: shown as it is, even after a close faded it out.)
-    if (embed) fade(entry.container, fadeInMs > 0 ? 0 : 1, fadeInMs > 0 ? 0 : 1, 0)
+    if (embed) fade(entry.container, fadeMs > 0 ? 0 : 1, fadeMs > 0 ? 0 : 1, 0)
     entry.container.style.visibility = ''
     code?.runSharedTicker(true)
     code?.holdVideos(id, false)
@@ -242,10 +297,11 @@ async function play(id: string, tier?: string): Promise<void> {
     // in and scales it up on `playing`: told sooner, it would scale up that old image and swap to the
     // new game mid-way, the open seeming to play twice. Animation frames tick only once the WebView is
     // on screen again, so two of them mean the new game has been drawn and shown.
-    if (embed) await painted()
+    // (Under the loader too: drawn before the loader fades out over it.)
+    if (embed || underLoader) await painted()
     mark(`game-on-screen:${id}`)
     // The app starts its scale up on `playing`: the fade in starts with it.
-    if (embed && fadeInMs > 0) fade(entry.container, 0, 1, fadeInMs)
+    if (embed && fadeMs > 0) fade(entry.container, 0, 1, fadeMs)
     reach('playing')
     // What it draws with, for the inspector: webgl normally; canvas would mean no WebGL (slow).
     console.info(`[daily-games] ${id} on ${(entry.instance.app.renderer as { name?: string }).name ?? '?'}`)
@@ -374,7 +430,10 @@ window.addEventListener('pagehide', () => {
 /** One command at a time, in order. */
 let queue: Promise<unknown> = Promise.resolve()
 function run(command: Command): void {
-    if (command.cmd === 'play') playsWaiting += 1
+    if (command.cmd === 'play') {
+        playsWaiting += 1
+        armLoader()
+    }
     queue = queue.then(async () => {
         try {
             if (command.cmd === 'code') await toCode()
@@ -389,7 +448,10 @@ function run(command: Command): void {
             if (command.cmd === 'code') code = undefined
             tellHost(`error:${command.cmd}: ${error instanceof Error ? error.message : String(error)}`)
             // A game that could not start must not leave the host's frame over the app.
-            if (command.cmd === 'play') tellHost('closed')
+            if (command.cmd === 'play') {
+                void takeLoader().then((loader) => loader?.cancel())
+                tellHost('closed')
+            }
             reach(level)
         } finally {
             if (command.cmd === 'play') playsWaiting -= 1

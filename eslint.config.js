@@ -9,7 +9,7 @@ const SDK_OWNED_PATTERNS = ['pixi.js/*', 'gsap/*', '@pixi/*', '@esotericsoftware
 const MESSAGE = 'Import it from @betty-mini-games/test-liveops-sdk (PIXI, gsap, Spine, sound, Vfx): the SDK owns one copy for every game.'
 
 export default tseslint.config(
-    { ignores: ['dist', 'node_modules', 'public'] },
+    { ignores: ['dist', 'node_modules', 'public', 'frame/betty-loader.js'] },
     js.configs.recommended,
     ...tseslint.configs.recommended,
     prettier,
